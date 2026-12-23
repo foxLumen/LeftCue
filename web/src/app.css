@@ -1,0 +1,240 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: light-dark(#f4f7f6, #111416);
+  padding: clamp(8px, 2vw, 28px);
+  color-scheme: light dark;
+}
+#leftcue {
+  max-width: 1460px;
+  margin: auto;
+  --pad: 9px;
+  box-shadow: 0 4px 20px #132c2110;
+}
+#leftcue .ua-top {
+  padding: 14px 20px;
+}
+#leftcue .tools,
+#leftcue .tools button,
+#leftcue .range-row,
+#leftcue .sync-state,
+#leftcue .acc-toolbar,
+#leftcue .acc-edit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+#leftcue .tools {
+  margin-left: auto;
+  color: var(--sub);
+  font-size: 12px;
+}
+#leftcue .tools button {
+  gap: 6px;
+  padding: 6px 8px;
+}
+#leftcue .tools button:hover,
+#leftcue .edit-name:hover {
+  background: var(--faint);
+  color: var(--brand);
+}
+#leftcue .refresh {
+  border: 1px solid var(--frame);
+  color: var(--brand);
+}
+/* Keep the adjacent settings button in place when the countdown ends. */
+@container usage (min-width: 461px) {
+  #leftcue .tools .refresh {
+    min-width: 10.75em;
+    justify-content: center;
+  }
+}
+#leftcue button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+#leftcue button.refresh-cooldown:disabled {
+  background: var(--faint);
+  color: var(--sub);
+  opacity: 1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-wrap: nowrap;
+}
+#leftcue .sync-state i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--bar);
+}
+#leftcue .sync-state i.busy {
+  background: var(--indigo);
+}
+#leftcue .sync-state i.warn {
+  background: var(--hint);
+}
+#leftcue .analysis-root {
+  position: relative;
+}
+#leftcue .range-row {
+  justify-content: space-between;
+  padding-top: 15px;
+}
+#leftcue .range-row h3 {
+  font-size: 14px;
+  color: var(--text);
+}
+#leftcue [role='alert'] {
+  color: var(--hint);
+  font-style: normal;
+}
+#leftcue .usage-option {
+  border-bottom: 1px solid var(--line);
+  padding: 5px 0;
+}
+#leftcue .usage-option summary {
+  width: fit-content;
+  padding: 5px 0;
+  cursor: pointer;
+  color: var(--brand);
+  font-weight: 550;
+}
+#leftcue .switch-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
+  gap: 14px;
+  max-width: 700px;
+  margin: 12px 0;
+}
+#leftcue .switch-fields fieldset,
+#leftcue .switch-fields legend {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+#leftcue .switch-fields legend {
+  color: var(--text);
+  font-weight: 550;
+}
+#leftcue .switch-inputs,
+#leftcue .switch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 0;
+}
+#leftcue .switch-inputs input {
+  min-width: 0;
+  max-width: 100%;
+  padding: 5px 7px;
+  border: 1px solid var(--frame);
+  background: var(--paper);
+  color: var(--text);
+  font: inherit;
+  border-radius: 6px;
+  min-height: 32px;
+}
+#leftcue .switch-inputs input:disabled {
+  opacity: 0.6;
+}
+#leftcue .notice {
+  margin: 14px 20px;
+  color: var(--sub);
+}
+#leftcue .acc-toolbar {
+  justify-content: space-between;
+  margin: 14px 0 12px;
+  color: var(--sub);
+  font-size: 12px;
+}
+#leftcue .add {
+  background: var(--brand);
+  color: var(--onbrand);
+  padding: 7px 12px;
+  border-radius: 8px;
+}
+#leftcue .acc-card {
+  display: flex;
+  flex-direction: column;
+  overflow-wrap: anywhere;
+}
+#leftcue .acc-tier {
+  flex-shrink: 1;
+}
+#leftcue .acc-resets {
+  margin-bottom: 10px;
+}
+#leftcue .acc-edit {
+  margin-top: auto;
+  padding-top: 8px;
+  color: var(--sub);
+  font-size: 11.5px;
+  border-top: 1px solid var(--line);
+  justify-content: space-between;
+}
+#leftcue .acc-edit button,
+#leftcue .edit-link {
+  color: var(--brand);
+  padding: 4px;
+}
+#leftcue .edit-name {
+  color: var(--text);
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+#leftcue .multi-wrap {
+  position: relative;
+  min-width: 0;
+}
+#leftcue .multi-wrap .ua-picker {
+  width: 100%;
+}
+#leftcue .multi-wrap .ua-popup {
+  top: calc(100% + 5px);
+  width: max(100%, min(245px, 100vw - 42px));
+}
+#leftcue .acc-main:has(.ua-picker[aria-expanded='true']) {
+  min-height: 410px;
+}
+#leftcue dialog::backdrop {
+  background: #14252459;
+}
+#leftcue .ua-spark {
+  pointer-events: none;
+}
+@container usage (max-width:710px) {
+  #leftcue .ua-top {
+    padding: 12px;
+    gap: 9px;
+  }
+  #leftcue .tools {
+    margin-left: 0;
+    width: 100%;
+    justify-content: space-between;
+  }
+  #leftcue .tools button {
+    padding: 5px;
+  }
+  #leftcue .range-row h3 {
+    display: none;
+  }
+}
+@container usage (max-width:460px) {
+  #leftcue .sync-state {
+    flex-basis: 100%;
+  }
+  #leftcue .multi-wrap .ua-popup {
+    max-width: calc(100vw - 40px);
+  }
+  #leftcue .tools {
+    font-size: 11px;
+  }
+  #leftcue .acc-main:has(.ua-picker[aria-expanded='true']) {
+    min-height: 485px;
+  }
+}

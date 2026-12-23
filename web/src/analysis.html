@@ -1,0 +1,95 @@
+<div class="ua-main" data-ui="analysis">
+  <div class="range-row">
+    <h3>用量趋势</h3>
+    <div class="ua-date" data-ui="period" role="group" aria-label="选择统计日期"></div>
+  </div>
+  <div class="ua-filters" data-ui="filters" role="group" aria-label="筛选用量"></div>
+  <div class="ua-kpis" data-ui="kpis" role="group" aria-label="选择统计指标"></div>
+  <section class="ua-time" data-ui="timebox" aria-label="时间分布">
+    <div class="ua-thead">
+      <div class="ua-modes" role="group" aria-label="统计粒度" data-ui="grain"></div>
+      <div class="ua-right">
+        <div class="ua-zoom" data-ui="zooms" role="group" aria-label="时间轴缩放">
+          <button type="button" data-zoom="out" aria-label="缩小时间轴">−</button>
+          <button type="button" data-zoom="in" aria-label="放大时间轴">＋</button>
+          <button type="button" data-zoom="reset">重置</button>
+        </div>
+        <div class="ua-modes" role="group" aria-label="趋势图类型" data-ui="trend"></div>
+      </div>
+    </div>
+    <div class="ua-plot">
+      <div class="ua-scale" data-ui="scale" aria-hidden="true"></div>
+      <div class="ua-window" data-ui="scroller">
+        <button class="ua-chart" aria-label="时段用量" data-ui="bars" type="button"></button>
+        <span class="ua-no-samples" data-ui="noSamples" hidden></span>
+        <div class="ua-probe" data-ui="probe" aria-hidden="true" hidden>
+          <div class="ua-point-tip" data-ui="pointTip"></div>
+        </div>
+        <div class="ua-axisdays" data-ui="dates" aria-hidden="true"></div>
+        <div class="ua-brush" data-ui="brush" role="group" aria-label="缩略时间轴">
+          <div class="ua-spark" data-ui="mini"></div>
+          <div class="ua-lens" data-ui="lens">
+            <button type="button" aria-label="平移时间视野" data-drag="move"></button>
+            <button type="button" aria-label="调整视野起点" data-drag="start"></button>
+            <button type="button" aria-label="调整视野终点" data-drag="end"></button>
+          </div>
+        </div>
+        <div class="ua-axisinfo" data-ui="overview">
+          <span data-ui="from"></span><span data-ui="scope"></span><span data-ui="to"></span>
+        </div>
+      </div>
+    </div>
+    <div class="ua-below">
+      <div class="ua-reading" data-ui="reading" aria-live="polite" aria-atomic="true"></div>
+      <div data-ui="times"></div>
+    </div>
+  </section>
+  <div class="ua-axis">
+    <div data-ui="axes" class="ua-fields"></div>
+    <div class="ua-options">
+      <div class="ua-cut" data-ui="cut"></div>
+      <div class="ua-modes" role="group" aria-label="构成图类型" data-ui="shape"></div>
+    </div>
+  </div>
+  <section data-ui="comparison" aria-live="polite" aria-label="两维用量构成"></section>
+  <section class="ua-ledger" aria-label="用量明细" data-ui="ledger">
+    <div class="ua-ledger-head" data-ui="details"></div>
+    <div class="ua-grid" data-ui="matrix"></div>
+    <nav class="ua-pages" data-ui="pager" aria-label="用量明细分页"></nav>
+  </section>
+  <footer data-ui="foot"></footer>
+</div>
+<div class="ua-input-tip" data-ui="inputTip" role="tooltip" id="ua-input-tip" hidden></div>
+<div class="ua-popup" data-ui="menu" hidden>
+  <label class="ua-find">
+    <svg
+      aria-hidden="true"
+      width="16"
+      height="16"
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.7"
+    >
+      <circle cx="8.5" cy="8.5" r="6.1" />
+      <path d="m13 13 5 5" />
+    </svg>
+    <input
+      data-ui="search"
+      type="search"
+      autocomplete="off"
+      spellcheck="false"
+      role="combobox"
+      aria-expanded="true"
+      aria-autocomplete="list"
+      aria-controls="usage-options"
+    />
+    <small data-ui="count" aria-live="polite"></small>
+  </label>
+  <div data-ui="results" class="ua-results" id="usage-options" role="listbox"></div>
+  <div data-ui="multi" class="ua-multi" hidden>
+    <button type="button" data-ui="menuReset" data-multi="reset">不限</button>
+    <span data-ui="chosen" aria-live="polite"></span>
+    <button type="button" data-multi="done">完成</button>
+  </div>
+</div>
