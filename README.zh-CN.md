@@ -2,37 +2,39 @@
 
 [English](README.md) · **简体中文**
 
-LeftCue 是一款面向多 Coding Agent 用户的**本地只读**用量分析与账号资源看板。
+LeftCue 在本机汇总多个 AI 编程助手的用量。按项目、模型、Agent 或计费来源查看**会话数、提问次数、Token 和估算费用**，也可以在账号页查看订阅额度与 API 余额。用量采集只读本地记录，无需代理或修改客户端配置。
 
-不开代理、不劫持流量、不改现有 Agent 配置，也不依赖 Electron 桌面壳或云端服务。LeftCue 坚持**精简、独立、专注**的路线，只做好两件事：本机深度用量复盘，以及统一账号额度与余额管理。
+[快速开始](#快速开始) · [用量分析](#用量分析) · [支持范围](#支持范围) · [使用指南](guide.zh-CN.md) · [下载发行版](https://github.com/foxLumen/LeftCue/releases/latest)
 
-[快速开始](#快速开始) · [核心优势](#核心优势) · [支持范围](#支持范围) · [进阶使用指南](guide.zh-CN.md)
+## 用量分析
 
-![LeftCue 用量分析总览：多维度筛选、趋势图与构成拆分](images/usage-overview.png)
+下面是一段真实的 30 天用量样本。LeftCue 从中识别出 **495 个会话、2,097 次提问**，共统计 **62,876 笔用量记录**。一次提问可能触发多次模型调用，只有账单的来源也可能缺少提问信息，因此会话和提问均标为「部分覆盖」。
 
-本文截图均使用合成演示数据。
+两张用量图保留了每日汇总和各项占比。日期已整体平移，设备名、目录名和本地服务标签已替换。图中金额按公开价折算，**实际扣费以服务商账单为准**。
 
-## 核心优势
+![30 天用量总览，含会话、提问、Token、缓存命中率及按目录与 Agent 划分的占比](images/usage-overview.png)
 
-市面上的 AI 用量工具大多分为三类：面向单一工具的 CLI 统计脚本、需要修改 Base URL 的侵入式代理网关，或只看剩余进度的菜单栏小工具。LeftCue 专注于补齐这三者之间的空白：
+### 哪个项目用得最多？
 
-- **多自由度交叉维度分析**：在 **工作目录 × 完整模型配置（含推理档位与 Fast 标记）× 执行 Agent × 计费 Provider** 之间任意组合两维交叉拆解；支持时/日/周/月/季/年多时间粒度、折线/柱状趋势图、扇形/环形/条形构成图，以及缓存命中率与响应性能（TTFT / 输出 TPS）。
-- **精细付费归属（执行方与计费方解耦）**：将「实际执行请求的 Agent」与「实际承担费用的 Provider（订阅 vs API）」彻底分开统计。自动处理 Orca 调起 Codex/Pi、Pi 桥接 Cursor、Cursor 与 Grok 订阅切换分界以及历史 CSV 账单去重；缺少计费证据时如实标为「未识别」，绝不靠猜。
-- **项目与工作目录历史管理**：自动将 Git worktree 与多工作区合并回主项目目录，支持目录搬迁或改名后的历史用量续接，并清晰区分已删除目录与无路径调用，让按项目长期复盘不断档。
-- **统一账号与资源视图**：将分散在各客户端与官网中的**订阅额度**（周期剩余、重置倒计时、重置卡、续费日）和**多平台 API 余额**（分币种、现金/赠金拆分与有效期）汇总到一个本机页面，按需只读刷新，不修改原客户端登录与配置。
+上图中，项目 06 和项目 20 各占约 24% 的 Token。按「工作目录 × Agent」分组后可以看到，项目 20 的用量几乎都来自 Codex，而项目 06 同时用到了 Antigravity 和 Codex。
 
-![按 Provider 与 Agent 交叉分析：日粒度折线趋势图、条形构成图与用量明细](images/usage-dimensions.png)
+- **交叉分析**。在工作目录、模型配置、执行 Agent 和计费来源中任选两项，查看组合明细。模型配置保留推理档位与 Fast 标记。选定单个完整配置后，可查看有计时记录的首 Token 等待时间和输出速度。
+- **项目历史**。已核实的 Git worktree 可以合并到主目录。项目搬迁或改名后可手动续接历史用量。
+- **会话和提问**。同一会话跨时段或模型时，合计只计一次。可识别的子 Agent 和自动任务不计入用户提问。悬停指标或点按明细可查看有足够数据的均值。
 
-![统一账号资源视图：订阅额度、重置倒计时与多币种 API 余额](images/accounts-overview.png)
+### 怎样看费用？
 
-## 与同类工具的场景区分
+点击「估算费用」查看每日费用曲线，切换人民币或美元。「计价明细」摘要显示有 3 笔未计价，另有部分请求使用均价或参考价。展开后可核对涉及的模型。订阅用量也按公开价折算，便于和 API 用量比较。
 
-| 主要诉求 | 推荐方向 |
-| --- | --- |
-| 在终端快速估算一两个 CLI 工具的 Token 与大致开销 | 轻量 CLI 用量脚本 |
-| 团队级集中路由、限流、统一 API Key 成本分摊 | 自托管 API 代理 / LLM 网关 |
-| 只在菜单栏扫一眼当前剩余额度，不做历史拆解 | 菜单栏额度小工具 |
-| **零侵入只读采集、多维度深度复盘、精细付费与项目归属、订阅与 API 资源统一管理** | **LeftCue** |
+下方条形图显示 **Token 占比**。明细表按计费来源（Provider）和执行方（Agent）分组，逐行列出估算费用。缺少计费证据时，来源显示为「未识别」。
+
+![每日估算费用曲线、计价覆盖范围，以及按 Provider 和 Agent 分组的用量和费用明细](images/usage-dimensions.png)
+
+### 订阅额度和 API 余额
+
+账号页单独展示各服务的额度、重置时间、续费日期与余额。支持的服务可拆分现金和赠金，具体字段取决于数据来源。**下图的账号、套餐、额度、日期和金额全部为演示数据**，与上面的用量样本无关。
+
+![演示账号的订阅额度、重置倒计时、人民币和美元余额及赠金有效期](images/accounts-overview.png)
 
 ## 支持范围
 
@@ -57,16 +59,17 @@ LeftCue 是一款面向多 Coding Agent 用户的**本地只读**用量分析与
 
 ### Docker Web 版（推荐）
 
-在 macOS 或 Linux 上安装 Docker Desktop，或使用 Docker Engine 28+ 和 Compose v2。进入 [master 源码](https://github.com/foxLumen/LeftCue/tree/master)根目录。v0.1.0 压缩包尚未包含 Docker 启动脚本。
+在 macOS 或 Linux 上安装 Docker Desktop，或使用 Docker Engine 28+ 和 Compose v2。下载并解压 [v0.2.0 源码包](https://github.com/foxLumen/LeftCue/releases/download/v0.2.0/LeftCue-0.2.0.zip)，进入包含 `leftcue-docker` 的目录。
 
-容器默认只读挂载已有的[会话目录](guide.zh-CN.md#docker)，能读取其中的全部文件，包括对话。请先在本机运行 `./leftcue-docker config` 检查挂载，分享输出前遮盖宿主机路径和设备名。只需导入账单时，先运行 `export LEFTCUE_IMPORT_ONLY=1` 跳过挂载。
+默认以只读方式挂载已有的[会话目录](guide.zh-CN.md#docker)。容器可读取目录内全部文件，包括对话。启动前用 `./leftcue-docker config` 在本机检查挂载，分享输出前遮盖路径和设备名。只需导入账单时，先执行 `export LEFTCUE_IMPORT_ONLY=1`。
 
 ```sh
-docker build -t leftcue:local .
-LEFTCUE_IMAGE=leftcue:local ./leftcue-docker up -d --pull never
+./leftcue-docker
 ```
 
-打开 [LeftCue](http://127.0.0.1:18426/)。执行 `./leftcue-docker down` 停止并保留数据卷。待发行版提供公开镜像 `ghcr.io/foxlumen/leftcue:latest` 后，Linux AMD64 和 ARM64 环境可直接运行 `./leftcue-docker`。
+脚本默认拉取 [GHCR 公开镜像](https://github.com/foxLumen/LeftCue/pkgs/container/leftcue)的 `latest` 标签，支持 Linux AMD64 和 ARM64。要固定版本，首次启动及后续操作前设置 `export LEFTCUE_IMAGE=ghcr.io/foxlumen/leftcue:v0.2.0`。
+
+打开 [LeftCue](http://127.0.0.1:18426/)。用 `./leftcue-docker down` 停止并保留数据卷。[更新与本地构建](guide.zh-CN.md#docker)
 
 ### 原生部署（可选）
 

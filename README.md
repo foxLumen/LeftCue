@@ -2,37 +2,39 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-LeftCue is a **local, read-only dashboard** for multi-agent developers to analyze coding-agent usage and manage AI subscription quotas and API balances in one place.
+LeftCue is a local dashboard for AI coding agents. Track **sessions, questions, tokens and estimated costs** by project, model, agent or billing provider. Check subscription quotas and API balances on a separate account page. Usage collection reads local records without a proxy or changes to your agent settings.
 
-No proxy, no traffic interception, no agent config rewrites, no Electron shell, and no cloud backend. LeftCue stays **lean, independent, and focused** on two things: deep local usage analysis and unified account resource visibility.
+[Quick start](#quick-start) · [Usage analysis](#usage-analysis) · [Supported sources](#supported-sources) · [Usage guide](guide.md) · [Latest release](https://github.com/foxLumen/LeftCue/releases/latest)
 
-[Quick start](#quick-start) · [Why LeftCue](#why-leftcue) · [Supported sources](#supported-sources) · [Usage guide](guide.md)
+## Usage analysis
 
-![LeftCue usage overview with multi-dimensional filters, trend chart, and composition breakdown](images/usage-overview.png)
+In this real 30-day sample, LeftCue identified **495 sessions and 2,097 user questions** alongside **62,876 metered records**. One question can trigger several model calls. Some billing records have no corresponding prompt data, so the dashboard marks session and question counts as partial.
 
-All screenshots use synthetic demo data.
+The screenshots show the Simplified Chinese interface. Both usage charts preserve daily totals and shares. Dates have been shifted together, and the device name, directory names and local service label have been replaced. **Costs use public rates. Check your provider’s bill for actual charges.**
 
-## Why LeftCue
+![Daily token usage over 30 days, session and question counts, cache hit rate, and shares by directory and agent](images/usage-overview.png)
 
-Most coding-agent trackers either watch a single tool from the CLI, require routing requests through an invasive proxy gateway, or only show remaining subscription bars in a menu bar. LeftCue takes a different route:
+### Which projects used the most tokens?
 
-- **Multi-dimensional cross-analysis**: Pick any two axes across **Working Directory × Model Configuration (including reasoning effort and Fast mode) × Executing Agent × Billing Provider**. Switch between hourly/daily/weekly/monthly/quarterly/yearly views, line or bar trends, pie/ring/bar composition charts, cache hit rate, and response performance (TTFT and output TPS).
-- **Evidence-based billing attribution**: Decouples *who ran the request* (Agent) from *who paid for it* (subscription vs. API Provider). Handles multi-tool orchestration (such as Orca invoking Codex or Pi), Pi-to-Cursor bridges, Cursor/Grok subscription cutoff boundaries, and CSV receipt deduplication. When logs lack billing evidence, LeftCue labels usage as **Unidentified** rather than guessing.
-- **Project & directory history management**: Automatically folds Git worktrees and linked workspaces back into their parent project directory, preserves history across directory moves or renames, and cleanly separates deleted directories and pathless calls.
-- **Unified account & resource visibility**: Brings **subscription quotas** (remaining windows, reset countdowns, reset cards, renewal dates) and **API balances** (multi-currency cash, grants, and grant expiry dates) into one local view—refreshed on demand without replacing or modifying native clients.
+Projects 06 and 20 each account for about 24% of the tokens. Grouping by directory and agent shows that nearly all of Project 20’s tokens came from Codex, while Project 06 used both Antigravity and Codex.
 
-![Cross-dimensional breakdown by Provider and Agent with daily line trend, bar composition charts, and detail ledger](images/usage-dimensions.png)
+- **Compare two dimensions.** Pair any two of working directory, model configuration, executing agent and billing provider. Model configurations retain reasoning effort and Fast mode. Select a single configuration to see time to first token and output speed where timing data exists.
+- **Follow a project over time.** Group verified Git worktrees under the main directory and reconnect usage history after a move or rename.
+- **Count user activity.** A session that spans time buckets or models counts once in the total. Identifiable subagents and automated tasks are excluded from user questions. Hover over a metric or tap a detail value to see averages where coverage allows.
 
-![Unified subscription quotas and multi-currency API balances view](images/accounts-overview.png)
+### How much would that usage cost?
 
-## When to choose LeftCue
+Select **Estimated cost** to plot daily estimates in CNY or USD. The pricing summary shows three unpriced records and identifies how many used average or reference rates. Expand it to check the models involved. LeftCue applies public rates to subscription usage too, so you can compare it with API usage.
 
-| Primary need | Consider |
-| --- | --- |
-| Quick terminal token & cost estimate for one or two CLI agents | Lightweight CLI usage scripts |
-| Centralized team routing, rate limiting, and spend caps across API keys | Self-hosted API proxy / LLM gateway |
-| Glanceable menu-bar quota meters without historical cross-analysis | Native menu-bar quota widgets |
-| **Zero-intrusion local cross-dimensional analysis, exact billing/project attribution, and unified subscription + API resource tracking** | **LeftCue** |
+The bars below the trend show **token shares**. The table lists estimated costs by billing provider and executing agent. If the records do not establish who billed a request, LeftCue marks the provider as unidentified.
+
+![Daily cost estimates, pricing coverage, and a breakdown of sessions, questions, tokens and estimated costs by provider and agent](images/usage-dimensions.png)
+
+### Subscription quotas and API balances
+
+The account page shows quota resets, renewal dates and balances. Where the provider supplies a breakdown, you can see paid credits and grants separately. **All accounts, plans, quotas, dates and balances below are fictional** and independent of the usage sample above.
+
+![Demo accounts showing subscription limits, reset timers, balances in CNY and USD, and grant expiry dates](images/accounts-overview.png)
 
 ## Supported sources
 
@@ -57,16 +59,17 @@ Most coding-agent trackers either watch a single tool from the CLI, require rout
 
 ### Docker Web app (recommended)
 
-On macOS or Linux, install Docker Desktop or Docker Engine 28+ with Compose v2. Open the root of the [master source tree](https://github.com/foxLumen/LeftCue/tree/master). The v0.1.0 archive predates the Docker launcher.
+On macOS or Linux, install Docker Desktop or Docker Engine 28+ with Compose v2. Extract the [v0.2.0 source archive](https://github.com/foxLumen/LeftCue/releases/download/v0.2.0/LeftCue-0.2.0.zip) and open the directory containing `leftcue-docker`.
 
-By default the container can read entire [journal folders](guide.md#docker), including conversations. Review the mounts locally with `./leftcue-docker config`. Redact host paths and the device name before sharing its output. To skip these mounts, run `export LEFTCUE_IMPORT_ONLY=1` before starting.
+The default read-only mounts give the container access to entire [journal folders](guide.md#docker), including conversations. Inspect the mounts locally with `./leftcue-docker config`. Redact host paths and the device name before sharing its output. For imports only, run `export LEFTCUE_IMPORT_ONLY=1` first.
 
 ```sh
-docker build -t leftcue:local .
-LEFTCUE_IMAGE=leftcue:local ./leftcue-docker up -d --pull never
+./leftcue-docker
 ```
 
-Open [LeftCue](http://127.0.0.1:18426/). Stop with `./leftcue-docker down` to keep the data volume. For a release with a public `ghcr.io/foxlumen/leftcue:latest` image, run `./leftcue-docker` directly on Linux AMD64 or ARM64.
+The launcher defaults to the [public GHCR image](https://github.com/foxLumen/LeftCue/pkgs/container/leftcue) tagged `latest` for Linux AMD64 and ARM64. To pin the release, set `export LEFTCUE_IMAGE=ghcr.io/foxlumen/leftcue:v0.2.0` before the first launch and subsequent commands.
+
+Open [LeftCue](http://127.0.0.1:18426/). Stop with `./leftcue-docker down` to keep the data volume. See [updates and local builds](guide.md#docker).
 
 ### Native deployment (optional)
 
