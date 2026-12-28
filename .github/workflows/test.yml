@@ -1,10 +1,9 @@
 name: Test
-on: [push, pull_request, workflow_dispatch]
+on: [push, pull_request]
 permissions:
   contents: read
 jobs:
   tests:
-    if: github.event_name != 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
@@ -26,7 +25,6 @@ jobs:
       - run: make build && make test
 
   container:
-    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -107,38 +105,4 @@ jobs:
             for arch in amd64 arm64; do
               docker --config "$clean" pull --platform "linux/$arch" "$image:$tag"
             done
-          done
-
-  reindex:
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'foxLumen/LeftCue' && github.ref == 'refs/heads/master'
-    runs-on: ubuntu-latest
-    concurrency: leftcue-web-publish
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - name: Reindex the two verified v0.2.0 platform manifests
-        env:
-          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          image=ghcr.io/foxlumen/leftcue
-          amd=sha256:42bd73a438a3eda878e8076aa0abbdc8e27120f161d055ce5d61f3be1c46af49
-          arm=sha256:411b72a0d69b79812884e07bcdacda52d5c6c7bec4feb090fcae3664a864744c
-          verify() {
-            jq -e --arg a "$amd" --arg b "$arm" '
-              [.manifests[] | select(.platform.os=="linux") | [.platform.architecture,.digest]] | sort == [["amd64",$a],["arm64",$b]]' >/dev/null
-          }
-          echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          for tag in v0.2.0 latest; do
-            docker buildx imagetools inspect --raw "$image:$tag" | verify
-          done
-          docker buildx imagetools create --dry-run "$image@$amd" "$image@$arm" > preview.json
-          verify < preview.json
-          jq -e '.manifests | length == 2' preview.json
-          docker buildx imagetools create -t "$image:v0.2.0" -t "$image:latest" "$image@$amd" "$image@$arm"
-          for tag in v0.2.0 latest; do
-            docker buildx imagetools inspect --raw "$image:$tag" > index.json
-            verify < index.json
-            jq -e '.manifests | length == 2' index.json
           done
