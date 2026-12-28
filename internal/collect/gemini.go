@@ -145,14 +145,17 @@ func resumeGemini(path string, r io.Reader, c *Checkpoint, emit func(Event), _ f
 		return err
 	}
 	base, billing, events := state.Base, state.Billing, state.Events
+	// Old checkpoints store the client name on both the base and earlier messages.
+	base.NormalizeAgent()
 	// Gemini CLI getInitialChatHistory inserts deriveStableId(["environment-context"]).
 	sum := sha256.Sum256([]byte("environment-context"))
 	environmentID := hex.EncodeToString(sum[:16])
 	// The journal can rewrite a message in place by appending its ID again,
 	// e.g. when tokens or tool calls become available after the initial entry.
 	indices := make(map[string]int)
-	for i, e := range events {
-		indices[e.ID] = i
+	for i := range events {
+		events[i].NormalizeAgent()
+		indices[events[i].ID] = i
 	}
 	err := scanSessionLines(r, func(record geminiRecord) {
 		// Inline session IDs establish the project for later messages, but
@@ -250,6 +253,15 @@ func resumeGemini(path string, r io.Reader, c *Checkpoint, emit func(Event), _ f
 		if e.Users != 0 {
 			pending = append(pending, e)
 		} else {
+			// Record the direct association before flushing. A later billing
+			// confirmation must not reclassify every prompt in this session.
+			if e.Provider == "未识别" && !e.GeminiBillingMarked && e.Input+e.Output+e.Unsplit > 0 {
+				for i := range pending {
+					if !pending[i].GeminiBillingMarked {
+						pending[i].GeminiReceipt = e.ID
+					}
+				}
+			}
 			pending.flush(e, emit)
 			if e.Input+e.Output+e.Unsplit+e.Replies > 0 {
 				emit(e)

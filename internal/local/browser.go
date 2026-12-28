@@ -94,16 +94,22 @@ func (b *browserBridge) observe(ctx context.Context, job browserJob, body []byte
 			p.State = "paused"
 			return p
 		}
-		var boundID string
 		if job.viaPlay != "" {
-			a, digest := b.googleCard(ctx, "", job.viaPlay)
-			if source != "gemini" || digest == "" || !strings.EqualFold(a.Email, v.Email) {
+			if source != "gemini" || !strings.EqualFold(job.google.email, v.Email) ||
+				job.google.key != "" && job.google.key != v.OwnerKey {
+				p.State = "paused"
+				return p
+			}
+			a, digest, checkErr := b.googleCard(ctx, "", job.viaPlay)
+			if checkErr != nil && !errors.Is(checkErr, errSubscriptionMismatch) {
+				return p // Unverified read. Retain the prior balance and normal retry policy.
+			}
+			if checkErr != nil || a.googleTarget() != job.google {
 				p.State = "paused"
 				return p
 			}
 			p.viaPlay = digest
-			boundID = a.ID
-			if a.Wallet == nil || a.Wallet.BrowserKey == "" {
+			if job.google.key == "" {
 				if expected != "" {
 					p.State = "paused"
 					return p
@@ -111,12 +117,10 @@ func (b *browserBridge) observe(ctx context.Context, job browserJob, body []byte
 				p.State, p.Email, p.Ticket, p.pending, p.ForAccount = "confirm", v.Email, rand.Text(), &v, a.ID
 				return p
 			}
-			if a.Wallet.BrowserKey != v.OwnerKey {
-				p.State = "paused"
-				return p
-			}
 		}
-		err = b.commitWallet(ctx, source, v.Email, v.OwnerKey, v.Unbound, v.Balances, now, boundID)
+		// An observation can only update the unique, already stored billing
+		// key. Only the explicit ticket confirmation may create a binding.
+		err = b.commitWallet(ctx, source, v.Email, v.OwnerKey, v.Unbound, v.Balances, now, "")
 		if errors.Is(err, errBrowserWalletMismatch) {
 			if expected != "" || job.viaPlay != "" {
 				p.State = "paused"

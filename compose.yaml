@@ -1,0 +1,21 @@
+name: leftcue
+services:
+  leftcue:
+    image: ${LEFTCUE_IMAGE:-ghcr.io/foxlumen/leftcue:latest}
+    user: "${LEFTCUE_USER:-1000:1000}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:mode=1777,nosuid,nodev,noexec
+    ports:
+      - "127.0.0.1:${LEFTCUE_PORT:-18426}:${LEFTCUE_PORT:-18426}"
+    environment:
+      LEFTCUE_DEVICE_NAME: "${LEFTCUE_DEVICE_NAME:-${HOSTNAME:-Docker}}"
+      TZ: "${TZ:-UTC}"
+    command: ["-port", "${LEFTCUE_PORT:-18426}", "-price-sync=${LEFTCUE_PRICE_SYNC:-true}"]
+    volumes:
+      - data:/data
+    restart: unless-stopped
+volumes:
+  data:

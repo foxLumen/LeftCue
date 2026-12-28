@@ -129,3 +129,33 @@ func TestDirectoryPathBackfill(t *testing.T) {
 	s.SetChatGPTDirectoryNames(nil)
 	check("ChatGPT 项目")
 }
+
+func TestQuestionDirectoryHints(t *testing.T) {
+	s := openTest(t)
+	ctx := t.Context()
+	e := collect.Event{Agent: "Pi", ID: "early", Session: "example", At: historyStart().Unix(), Users: 1, Dir: "/workspace/first/project"}
+	tx, n, err := s.beginUsage(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := insertEvents(ctx, tx, "journal", []collect.Event{e}); err != nil {
+		t.Fatal(err)
+	}
+	if err := commitUsage(ctx, tx, n); err != nil {
+		t.Fatal(err)
+	}
+	if !s.needsDirectory(ctx, "journal", "a", true) {
+		t.Fatal("missed question-only directory at startup")
+	}
+	s.rememberJournal("journal", "a", []collect.Event{e}, true)
+	rows, err := s.Rows(ctx)
+	if err != nil || len(rows) != 1 || rows[0].Calls != 0 || s.directoryIndex().display(rows)["project"] != e.Dir {
+		t.Fatalf("missing hint for %v: %v", rows, err)
+	}
+	j := journalRead{next: &journalProgress{Paths: map[string]bool{}}}
+	j.diff([]collect.Event{e})
+	if !j.next.Paths[e.Dir] {
+		t.Fatal("missing question-only incremental path")
+	}
+}

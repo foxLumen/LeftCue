@@ -22,16 +22,20 @@ CREATE TABLE IF NOT EXISTS hourly_state (
 );
 CREATE TABLE IF NOT EXISTS hourly_dirty (bucket INTEGER PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS hourly_rows (bucket INTEGER PRIMARY KEY, payload BLOB NOT NULL);
+CREATE INDEX IF NOT EXISTS event_questions ON events(ts) WHERE users>0 AND input+output+unsplit=0;
 CREATE INDEX IF NOT EXISTS work_detail_sessions ON events(session) WHERE agent='ChatGPT Work' AND input+output>0;
 CREATE INDEX IF NOT EXISTS work_summary_sessions ON events(session) WHERE agent='ChatGPT Work' AND unsplit>0;
 `
 
-// Drive the query from dirty time ranges through event_activity. Only
+// Scan the disjoint activity and detached question indexes. Only
 // candidate IDs need a global winner lookup; applying the time constraint
 // to all copies would double-count archived forks and API receipts.
 const changedHoursQuery = `WITH candidates AS MATERIALIZED (
  SELECT e.rowid AS rid,e.* FROM hourly_dirty d CROSS JOIN events e
  WHERE e.ts>=?1+d.bucket*3600 AND e.ts<?1+(d.bucket+1)*3600 AND e.input+e.output+e.unsplit>0
+ UNION ALL
+ SELECT e.rowid AS rid,e.* FROM hourly_dirty d CROSS JOIN events e
+ WHERE e.ts>=?1+d.bucket*3600 AND e.ts<?1+(d.bucket+1)*3600 AND e.users>0 AND e.input+e.output+e.unsplit=0
 ), counted_events AS (
  SELECT * FROM candidates c WHERE
  (c.rid=(SELECT min(rowid) FROM events WHERE id=c.id) AND ` + countedPredicate + `)
@@ -82,6 +86,9 @@ func hourTriggers(replace bool) string {
 			related += nearCursor("events", "e.id="+ref+".id")
 			events += nearCursor("(SELECT "+ref+".ts AS ts,"+ref+".agent AS agent,"+ref+".bridge AS bridge)", "1")
 			events += mark("(SELECT "+ref+".ts AS ts)", "1")
+			// A native response can replace a receipt in a different hour.
+			events += mark("events", "e.invocation_start>0 AND e.session="+ref+".session AND "+ref+".agent='Codex' AND "+ref+".ts BETWEEN e.invocation_start AND e.ts")
+			events += mark("events", ref+".pi_response_key<>'' AND e.id="+ref+".pi_response_key")
 			events += mark("events", ref+".agent='ChatGPT Work' AND e.agent='ChatGPT Work' AND e.unsplit>0 AND e.session="+ref+".session")
 			trees += mark("events", "e.dir_id="+ref+".tree_id")
 			moves += mark("events", "e.dir_id IN ("+ref+".old_id,"+ref+".new_id)")
@@ -103,7 +110,7 @@ func hourTriggers(replace bool) string {
 	return b.String()
 }
 
-const hourFormat = 2
+const hourFormat = 8
 
 type hourRow struct {
 	Row

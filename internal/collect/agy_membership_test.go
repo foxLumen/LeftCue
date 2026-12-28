@@ -104,6 +104,19 @@ func mockAgyCLI(args []string) int {
 	}
 	<-ch
 	switch mode {
+	case "cancel-exit":
+		// A valid reading cannot survive cancellation during shutdown.
+		signal.Ignore(syscall.SIGTERM)
+		if os.WriteFile(filepath.Join(home, "stopping"), nil, 0600) != nil {
+			return 9
+		}
+		time.Sleep(15 * time.Second)
+		return 0
+	case "slow":
+		// The real CLI can spend several seconds shutting down its server
+		// after delivering a complete status line.
+		time.Sleep(5 * time.Second)
+		return 0
 	case "exit130":
 		return 130
 	case "signal":
@@ -119,7 +132,7 @@ func mockAgyCLI(args []string) int {
 }
 
 func TestAgyStatusIsolatedSession(t *testing.T) {
-	for _, mode := range []string{"success", "exit130", "signal", "early", "crash", "changed", "quiet"} {
+	for _, mode := range []string{"success", "slow", "cancel-exit", "exit130", "signal", "early", "crash", "changed", "quiet"} {
 		t.Run(mode, func(t *testing.T) {
 			home := t.TempDir()
 			t.Setenv("HOME", home)
@@ -152,10 +165,16 @@ func TestAgyStatusIsolatedSession(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 			defer cancel()
 			marker := filepath.Join(home, "temp-work")
-			if mode == "quiet" {
+			cancelled := make(chan time.Time, 1)
+			if mode == "quiet" || mode == "cancel-exit" {
+				trigger := marker
+				if mode == "cancel-exit" {
+					trigger = filepath.Join(home, "stopping")
+				}
 				go func() {
 					for ctx.Err() == nil {
-						if _, err := os.Stat(marker); err == nil {
+						if _, err := os.Stat(trigger); err == nil {
+							cancelled <- time.Now()
 							cancel()
 							return
 						}
@@ -170,13 +189,23 @@ func TestAgyStatusIsolatedSession(t *testing.T) {
 			} else {
 				q, err = AntigravityQuota(ctx, mock)
 			}
+			if mode == "cancel-exit" {
+				select {
+				case at := <-cancelled:
+					if time.Since(at) > 4*time.Second {
+						t.Fatal("cancel waited for the full shutdown grace period")
+					}
+				default:
+					t.Fatal("cancel did not reach the shutdown path")
+				}
+			}
 			if data, readErr := os.ReadFile(settings); readErr != nil || string(data) != original {
 				t.Fatal("existing status line replaced")
 			}
 			if current, statErr := os.Stat(settings); statErr != nil || !current.ModTime().Equal(initial.ModTime()) {
 				t.Fatal("original settings touched")
 			}
-			want := mode == "success" || mode == "exit130" || mode == "signal"
+			want := mode == "success" || mode == "slow" || mode == "exit130" || mode == "signal"
 			if want && (err != nil || q.Tier != "ultra" || len(q.Limits) != 1 || q.Limits[0] != (Limit{Name: "Gemini · 每周", Left: 0}) ||
 				q.Email != "demo@example.invalid" || q.ID != "agy-"+Hash("email", q.Email) || q.Partial || q.At < start ||
 				q.TierAt < start || q.LimitsAt < start || q.LimitsSource != "agy-session") ||

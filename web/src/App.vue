@@ -16,6 +16,7 @@ import {
 } from './model'
 import type { SettingsTarget, AccountChange } from './accountSections'
 import Accounts from './Accounts.vue'
+import DeviceName from './DeviceName.vue'
 import { latestAccountUpdate, readAccountSections, type AccountSections } from './accountSections'
 import {
   accountScheduler,
@@ -93,19 +94,8 @@ const schedule = accountScheduler({
     const path = after ? 'quotas?after=' + encodeURIComponent(after) : 'quotas'
     return { ...(await api<AccountSnapshot>(path, 'GET', undefined, signal)), sent }
   },
-  async check(request) {
-    const version = pageVersion
-    const result = await api<CheckResult>('check-accounts', 'POST', request)
-    // Bulk discovery skips the CLI. A deliberate refresh-all can target an
-    // already identified Google card using its ordinary identity checks.
-    if (request.mode === 'manual' && version === pageVersion && agySource.value && !agyWait.value) {
-      for (const q of quotaRows.value ?? []) {
-        if (q.source === 'agy' && !q.inactive && identified(q))
-          refreshOne({ endpoint: 'refresh-account', id: q.id })
-      }
-    }
-    return result
-  },
+  googleTarget: () => (agySource.value ? googleCard.value?.id : undefined),
+  check: (request) => api<CheckResult>('check-accounts', 'POST', request),
   busy(active, manual) {
     loadingQuota.value = active
     manualAccounts.value = manual
@@ -216,6 +206,9 @@ function refreshPage() {
   else schedule.manual()
 }
 
+const googleCard = computed(() =>
+  quotaRows.value?.find((q) => q.source === 'agy' && !q.inactive && identified(q)),
+)
 const agySource = computed(() => quotaSync.value?.sources.find((s) => s.source === 'agy' && s.manualOnly))
 const agyWait = computed(() =>
   agySource.value ? Math.max(0, manualReadyAt(agySource.value) - now.value) : 0,
@@ -242,7 +235,7 @@ const nextRefresh = computed(() =>
     preferences.value?.accounts ?? [],
     quotaSync.value,
     browserSync.value,
-    !!quotaRows.value?.some((q) => q.source === 'agy' && !q.inactive && identified(q)),
+    !!googleCard.value,
     quotaRows.value ?? [],
   ),
 )
@@ -507,6 +500,7 @@ async function readPage(refresh: boolean) {
       reloadPending ||
       finished ||
       s.last !== captured ||
+      s.priceRevision !== stats.value.status.priceRevision ||
       (!!missing.value && !s.running && !!s.history && !missingHistory(requested.value!, s.history)) ||
       (!s.running && refresh) ||
       days(stats.value.now) !== days(now.value)
@@ -567,6 +561,7 @@ onBeforeUnmount(() => {
         <button :aria-pressed="screen === 'accounts'" @click="switchTo('accounts')">账号额度</button>
       </nav>
       <div class="tools">
+        <DeviceName />
         <span
           class="sync-state"
           role="status"

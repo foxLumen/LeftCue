@@ -14,7 +14,18 @@ import (
 	"unicode/utf8"
 )
 
+// CallerLink contains only a hashed target session and a verified invocation window.
+// It never carries a command line, response body, or raw thread identifier.
+type CallerLink struct {
+	Agent, SourceAgent, Session, Caller string
+	StartedAt, EndedAt                  int64
+}
+
 type Source struct {
+	CallerLinks []CallerLink
+	// Retain completed receipts when a bounded caller history rotates.
+	ReceiptsOnly bool
+	// Agent is the stable collector key used to identify files.
 	Agent string
 	Files []string
 	// Resolver fingerprints external caller evidence, never the file key.
@@ -33,6 +44,8 @@ type Event struct {
 	ID                                           string
 	At                                           int64
 	Agent, Provider, Model, Dir, Effort, Session string
+	// SourceAgent preserves the original client when Agent groups clients by product.
+	SourceAgent string `json:",omitempty"`
 	// Caller and Bridge are independent of the executing Agent and billing Provider.
 	Caller, Bridge                                 string
 	Fast                                           *bool
@@ -51,6 +64,38 @@ type Event struct {
 	Estimated            bool
 	// GeminiBillingMarked also covers explicit but unsupported authentication modes.
 	GeminiBillingMarked bool
+	// The timestamp of the matched CLI invocation, only on fallback receipts.
+	InvocationStart int64 `json:",omitempty"`
+	// A native Pi journal has its own event identity. An independent digest
+	// lets it supersede a no-session CLI receipt for the same response.
+	PiResponseKey string `json:",omitempty"`
+	// Only unknown Gemini prompts carry the hash of their first usage receipt.
+	GeminiReceipt string `json:",omitempty"`
+	// An explicit but unsupported service tier cannot use the standard price.
+	UnpricedTier bool `json:",omitempty"`
+	// A re-read Codex turn can correct older archived copies of the same
+	// meter. Never infer a missing prompt from an unmarked receipt.
+	CodexTurnMarked bool `json:",omitempty"`
+}
+
+// ProductAgent returns the product used for usage reporting.
+func ProductAgent(name string) string {
+	switch name {
+	case "Antigravity CLI":
+		return "Antigravity"
+	case "Gemini CLI":
+		return "Gemini"
+	}
+	return name
+}
+
+// NormalizeAgent also accepts legacy events whose Agent still names the client.
+func (e *Event) NormalizeAgent() {
+	product := ProductAgent(e.Agent)
+	if e.SourceAgent == "" && (product != e.Agent || e.Agent == "Antigravity") {
+		e.SourceAgent = e.Agent
+	}
+	e.Agent = product
 }
 
 type Quota struct {

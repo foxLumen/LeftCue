@@ -46,7 +46,7 @@ test('both routes offer the same settings, without separate import or source con
     assert.equal(html.match(/账号设置/g)?.length, 1)
     assert.doesNotMatch(html, /导入账单|导入用量账单/)
     const toolbar = html.match(/<div class="tools"[^>]*>([\s\S]*?)<\/div>/)[1]
-    assert.match(toolbar, /最近更新.*账号设置.*<\/svg>\s*刷新\s*<\/button>/s)
+    assert.match(toolbar, /class="device-name".*最近更新.*账号设置.*<\/svg>\s*刷新\s*<\/button>/s)
     assert.doesNotMatch(toolbar, /全部刷新/)
     assert.match(html, hash === '#usage' ? /刷新本机数据/ : /刷新全部账号额度/)
   }
@@ -219,16 +219,27 @@ test('one Google identity offers reuse only for its matching Play session', asyn
     alias: '',
     email: 'PERSON@example.invalid',
   }
-  const view = (email, play, state) =>
+  const view = (
+    email,
+    play,
+    state,
+    { wallet, q = quota, others = [], playState = 'ok', sharedGoogle = false, linked = false } = {},
+  ) =>
     render('AccountSettings', {
-      accounts: [profile, { ...account, email }],
-      quotas: [quota],
-      sync: { sites: { play }, sources: [] },
+      accounts: [
+        { ...profile, quota: q },
+        { ...account, email, wallet },
+      ],
+      quotas: [q, ...others],
+      sync: { sites: linked ? { play, gemini: account.id } : { play }, sources: [] },
       preferences: { accounts: [], revision: 1 },
       browser: {
         available: true,
-        enabled: ['play'],
-        sources: { play: { state: 'ok', at: 50 }, gemini: state ? { state, at: 50 } : undefined },
+        enabled: linked ? ['play', 'gemini'] : ['play'],
+        sources: {
+          play: { state: playState, at: 50 },
+          gemini: state ? { state, at: 50, sharedGoogle } : undefined,
+        },
       },
       now: 65,
       busy: false,
@@ -246,6 +257,39 @@ test('one Google identity offers reuse only for its matching Play session', asyn
   assert.equal(html.match(/class="profile"/g)?.length, 1)
   assert.doesNotMatch(await view('other@example.invalid', id), /复用 Google 登录/)
   assert.doesNotMatch(await view(account.email, 'other'), /复用 Google 登录/)
+  await t.test('an unsuccessful first attempt can be retried explicitly', async () => {
+    assert.match(await view(account.email, id, 'paused'), /复用 Google 登录/)
+    assert.doesNotMatch(await view('other@example.invalid', id, 'paused'), /复用 Google 登录/)
+  })
+  await t.test('only a former wallet can reconnect with a stale matching Play identity', async () => {
+    const q = { ...quota, stale: true }
+    const wallet = { source: 'gemini', browserKey: 'a'.repeat(64), at: 12, balances: [] }
+    const restore = (overrides = {}) => view(account.email, id, undefined, { q, wallet, ...overrides })
+    const html = await restore()
+    assert.match(html, /复用 Google 登录/)
+    assert.equal(html.match(/class="profile"/g)?.length, 2)
+    assert.match(await restore({ playState: 'skipped' }), /复用 Google 登录/)
+    const shared = { q, wallet, sharedGoogle: true }
+    for (const state of ['paused', 'skipped', 'expired', 'login_timeout']) {
+      const retry = await view(account.email, id, state, shared)
+      assert.match(retry, /复用 Google 登录/)
+      assert.doesNotMatch(retry, />取消关联</)
+    }
+    const linked = await view(account.email, id, 'paused', { ...shared, linked: true })
+    assert.doesNotMatch(linked, /复用 Google 登录/)
+    assert.match(linked, />取消关联</)
+    assert.doesNotMatch(await restore({ playState: 'paused' }), /复用 Google 登录/)
+    assert.doesNotMatch(await restore({ wallet: undefined }), /复用 Google 登录/)
+    assert.doesNotMatch(await restore({ wallet: { ...wallet, browserKey: '' } }), /复用 Google 登录/)
+    assert.doesNotMatch(await view(account.email, 'other', undefined, { q, wallet }), /复用 Google 登录/)
+    assert.doesNotMatch(await view('other@example.invalid', id, undefined, { q, wallet }), /复用 Google 登录/)
+    const duplicate = { ...q, id: 'agy-' + 'c'.repeat(32), inactive: true }
+    assert.doesNotMatch(await restore({ others: [duplicate] }), /复用 Google 登录/)
+    for (const bad of [{ failed: true }, { inactive: true }, { unidentified: true }, { previous: ['email'] }])
+      assert.doesNotMatch(await restore({ q: { ...q, ...bad } }), /复用 Google 登录/)
+    const email = 'p****n@example.invalid'
+    assert.doesNotMatch(await view(email, id, undefined, { q: { ...q, email }, wallet }), /复用 Google 登录/)
+  })
 })
 
 test('BigModel separates available and lifetime amounts and manual keys stay outside HTML', async (t) => {

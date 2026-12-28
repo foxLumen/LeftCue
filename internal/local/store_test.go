@@ -268,9 +268,9 @@ func TestAntigravityDirectoryReplay(t *testing.T) {
 				{key, agent, "second"}, {"fork", "other client", "second"},
 			} {
 				if _, err := s.db.Exec(`INSERT INTO events
-					(file,id,ts,agent,provider,model,dir,dir_id,input,cached,output,unsplit,session,effort)
-					VALUES(?,?,?,?,'provider','original','多工作区',?,20,10,1,0,'session','')`,
-					copy.file, copy.id, historyStart().Unix(), copy.client, collect.Hash("多工作区")); err != nil {
+					(file,id,ts,agent,source_agent,provider,model,dir,dir_id,input,cached,output,unsplit,session,effort)
+					VALUES(?,?,?,?,?,'provider','original','多工作区',?,20,10,1,0,'session','')`,
+					copy.file, copy.id, historyStart().Unix(), collect.ProductAgent(copy.client), copy.client, collect.Hash("多工作区")); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -293,15 +293,27 @@ func TestAntigravityDirectoryReplay(t *testing.T) {
 					t.Fatal(err, after)
 				}
 				r := after.rows[0]
-				if r.Total != 42 || r.Calls != 2 || r.Cached != 20 || r.Dir != "primary" || r.Agent != agent || r.Model != "original" {
+				if r.Total != 42 || r.Calls != 2 || r.Cached != 20 || r.Dir != "primary" || r.Agent != "Antigravity" || r.Model != "original" {
 					t.Fatal(r)
 				}
 			}
+			// Another client of the same product is not evidence for this directory.
+			other := "Antigravity CLI"
+			if agent == other {
+				other = "Antigravity"
+			}
+			if _, err := s.db.Exec(`INSERT INTO events(file,id,ts,agent,source_agent,provider,model,dir,dir_id,input,cached,output,unsplit,session,effort)
+    SELECT 'other',id,ts,agent,?,provider,model,'other',?,input,cached,output,unsplit,session,effort
+    FROM events WHERE file='missing'`, other, collect.Hash("/other")); err != nil {
+				t.Fatal(err)
+			}
+			if rows, err := s.Rows(ctx); err != nil || len(rows) != 1 || rows[0].Dir != "primary" || rows[0].Total != 42 {
+				t.Fatal(rows, err)
+			}
 			// A conflicting sibling must not be used to guess the missing
 			// journal's directory, or cause an extra row of usage.
-			if _, err := s.db.Exec(`INSERT INTO events
-				SELECT 'conflict',id,ts,agent,provider,model,'alternate',?,input,cached,output,
-				       unsplit,session,effort,fast,users,replies,caller,bridge
+			if _, err := s.db.Exec(`INSERT INTO events(file,id,ts,agent,source_agent,provider,model,dir,dir_id,input,cached,output,unsplit,session,effort)
+				SELECT 'conflict',id,ts,agent,source_agent,provider,model,'alternate',?,input,cached,output,unsplit,session,effort
 				FROM events WHERE file='missing'`, collect.Hash("/two/alternate")); err != nil {
 				t.Fatal(err)
 			}

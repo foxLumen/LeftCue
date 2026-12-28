@@ -1,6 +1,6 @@
 # Third-party notices
 
-LeftCue’s own source is licensed under the [MIT License](LICENSE). This repository distributes source only; Go and npm resolve dependency packages at build time from [go.mod](go.mod), [go.sum](go.sum), [web/package.json](web/package.json), and [web/package-lock.json](web/package-lock.json).
+LeftCue’s own source is licensed under the [MIT License](LICENSE). The Web container includes the program and dependency notices under `/licenses`. Go and npm resolve dependency packages at build time from [go.mod](go.mod), [go.sum](go.sum), [web/package.json](web/package.json), and [web/package-lock.json](web/package-lock.json).
 
 All direct and transitive dependencies in the current lockfiles use permissive open-source licenses (`MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `0BSD`). Redistributing a compiled binary or bundled frontend assets requires preserving the applicable upstream license texts, copyright notices, and `NOTICE` files.
 

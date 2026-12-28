@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"maps"
 	"os"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"leftcue/internal/collect"
+	"leftcue/internal/pricing"
 	_ "modernc.org/sqlite"
 )
 
@@ -53,7 +55,8 @@ CREATE TABLE IF NOT EXISTS events (
  provider TEXT NOT NULL, model TEXT NOT NULL, dir TEXT NOT NULL, dir_id TEXT NOT NULL,
  input INTEGER NOT NULL, cached INTEGER NOT NULL, output INTEGER NOT NULL, unsplit INTEGER NOT NULL,
  session TEXT NOT NULL, effort TEXT NOT NULL, fast INTEGER, users INTEGER, replies INTEGER,
- caller TEXT NOT NULL DEFAULT '', bridge TEXT NOT NULL DEFAULT '',
+ caller TEXT NOT NULL DEFAULT '', bridge TEXT NOT NULL DEFAULT '', unpriced_tier INTEGER NOT NULL DEFAULT 0,
+ source_agent TEXT NOT NULL DEFAULT '', invocation_start INTEGER NOT NULL DEFAULT 0, pi_response_key TEXT NOT NULL DEFAULT '',
  PRIMARY KEY(file,id)
 );
 CREATE INDEX IF NOT EXISTS event_ids ON events(id);
@@ -78,6 +81,12 @@ CREATE TABLE IF NOT EXISTS preferences (
  id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload TEXT NOT NULL
 );
 INSERT OR IGNORE INTO preferences(id, revision, payload) VALUES (1,0,'[]');
+-- This database has one local collection source. Reusing the label for a
+-- different installation must not conflate their histories.
+CREATE TABLE IF NOT EXISTS local_device (
+ id INTEGER PRIMARY KEY CHECK(id=1), source_id TEXT NOT NULL, name TEXT NOT NULL
+);
+INSERT OR IGNORE INTO local_device VALUES (1,lower(hex(randomblob(16))),'');
 CREATE TABLE IF NOT EXISTS alias_seed (
  id INTEGER PRIMARY KEY CHECK(id=1), seed BLOB NOT NULL
 );
@@ -93,23 +102,26 @@ INSERT OR IGNORE INTO cursor_switch(id, at_text, build_at) VALUES (1,'','');
 `
 
 type SourceStatus struct {
-	Agent   string `json:"agent"`
-	Found   int    `json:"found"`
-	Updated int    `json:"updated"`
-	Failed  int    `json:"failed"`
+	Agent       string `json:"agent"`
+	SourceAgent string `json:"sourceAgent,omitempty"`
+	Found       int    `json:"found"`
+	Updated     int    `json:"updated"`
+	Failed      int    `json:"failed"`
 }
 type Status struct {
-	WaitForScan bool           `json:"waitForScan,omitempty"`
-	History     historyRanges  `json:"history"`
-	Backfill    bool           `json:"backfill,omitempty"`
-	CacheOnly   bool           `json:"cacheOnly"`
-	Running     bool           `json:"running"`
-	Last        int64          `json:"last"`
-	Done        int            `json:"done"`
-	Files       int            `json:"files"`
-	Sources     []SourceStatus `json:"sources"`
+	PriceRevision int64          `json:"priceRevision,omitempty"`
+	WaitForScan   bool           `json:"waitForScan,omitempty"`
+	History       historyRanges  `json:"history"`
+	Backfill      bool           `json:"backfill,omitempty"`
+	CacheOnly     bool           `json:"cacheOnly"`
+	Running       bool           `json:"running"`
+	Last          int64          `json:"last"`
+	Done          int            `json:"done"`
+	Files         int            `json:"files"`
+	Sources       []SourceStatus `json:"sources"`
 }
 type Store struct {
+	priceRevision atomic.Int64
 	scanFinished  time.Time
 	updates       accountUpdates
 	dir           string
@@ -149,7 +161,7 @@ func Open(dir string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err = db.Exec(schema + historySchema + quotaSchema + journalSchema + hoursSchema + hourChangeSchema); err != nil {
+	if _, err = db.Exec(schema + historySchema + quotaSchema + journalSchema + hoursSchema + hourChangeSchema + priceSchema); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -163,6 +175,10 @@ func Open(dir string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if err = initPrices(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	s := &Store{db: db, dir: dir}
 	if err := s.initHistory(time.Now()); err != nil {
 		db.Close()
@@ -173,6 +189,15 @@ func Open(dir string) (*Store, error) {
 		return nil, err
 	}
 	if err = initAttribution(db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	var hasTier bool
+	err = db.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('events') WHERE name='unpriced_tier')").Scan(&hasTier)
+	if err == nil && !hasTier {
+		_, err = db.Exec("ALTER TABLE events ADD COLUMN unpriced_tier INTEGER NOT NULL DEFAULT 0")
+	}
+	if err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -212,6 +237,7 @@ func (s *Store) Status() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := s.status
+	out.PriceRevision = s.priceRevision.Load()
 	out.WaitForScan = s.scanDone != nil
 	out.Sources = append([]SourceStatus{}, out.Sources...)
 	return out
@@ -268,7 +294,14 @@ func (s *Store) scanFiles(ctx context.Context, sources []collect.Source, ranges 
 	s.mu.Lock()
 	for _, source := range sources {
 		s.status.Files += len(source.Files)
-		s.status.Sources = append(s.status.Sources, SourceStatus{Agent: source.Agent, Found: len(source.Files)})
+		// Keep the collector key stable for file identity and journal checkpoints.
+		status := SourceStatus{Agent: collect.ProductAgent(source.Agent), Found: len(source.Files)}
+		if source.ReceiptsOnly {
+			status.SourceAgent = "Pi CLI"
+		} else if status.Agent != source.Agent || source.Agent == "Antigravity" {
+			status.SourceAgent = source.Agent
+		}
+		s.status.Sources = append(s.status.Sources, status)
 	}
 	s.mu.Unlock()
 	for i, src := range sources {
@@ -286,6 +319,9 @@ func (s *Store) scanFiles(ctx context.Context, sources []collect.Source, ranges 
 			}
 			s.mu.Unlock()
 		}
+	}
+	if err := s.linkCallers(ctx, sources); err != nil && ctx.Err() == nil {
+		log.Print("本轮跨 Agent 调用归属未能更新，保留原有记录")
 	}
 	s.refreshMissingDirectories(ctx)
 	s.updateHours(ctx)
@@ -327,8 +363,21 @@ func (s *Store) importRange(ctx context.Context, src collect.Source, path string
 	if src.Agent == "DeepSeek Harness" {
 		stamp += ":header-effort-v1"
 	}
-	originalStamp := stamp
+	const turnVersion = ":turns-v1"
+	if src.Agent == "Codex" || src.Agent == "Gemini CLI" {
+		stamp += turnVersion
+	}
+	const tierVersion = ":tier-v1"
+	if src.Agent == "Codex" || src.Agent == "Grok API" {
+		stamp += tierVersion
+	}
 	antigravity := src.Agent == "Antigravity" || src.Agent == "Antigravity CLI"
+	const receiptVersion = ":exec-receipt-v1"
+	receiptUpgrade := (antigravity || src.Agent == "Pi") && src.Incremental != nil
+	if receiptUpgrade {
+		stamp += receiptVersion
+	}
+	originalStamp := stamp
 	if src.Workspace != nil || antigravity {
 		stamp += workspaceVersion
 		if src.WorkspaceStamp != nil {
@@ -349,6 +398,18 @@ func (s *Store) importRange(ctx context.Context, src collect.Source, path string
 		}
 	}
 	replay := skipped.intersects(ranges)
+	// Refresh tier and turn evidence in place when the underlying journal
+	// is unchanged. Preserve rowids, original ownership and historical routes.
+	oldStamp := strings.TrimSuffix(old, providerVersion)
+	oldBase, _, _ := strings.Cut(oldStamp, workspaceVersion)
+	withoutTier := strings.TrimSuffix(originalStamp, tierVersion)
+	withoutTurns := strings.TrimSuffix(withoutTier, turnVersion)
+	rulesChanged := !replay && oldBase != originalStamp &&
+		((receiptUpgrade && oldBase == strings.TrimSuffix(originalStamp, receiptVersion)) ||
+			oldBase == withoutTier || oldBase == withoutTurns || (src.Agent == "Codex" && oldBase == withoutTurns+tierVersion))
+	// Re-read workspace changes even when a pricing or turn upgrade is
+	// happening on the same scan. A pure rules change keeps the old path.
+	rulesOnly := rulesChanged && strings.TrimPrefix(oldStamp, oldBase) == strings.TrimPrefix(stamp, originalStamp)
 	providerOnly := false
 	if src.Agent == "Codex" || src.Agent == "Gemini CLI" {
 		// Only replay legacy journals that actually have unclassified usage.
@@ -433,6 +494,7 @@ func (s *Store) importRange(ctx context.Context, src collect.Source, path string
 		if e.Agent == "" {
 			e.Agent = src.Agent
 		}
+		e.NormalizeAgent()
 		if e.Model == "" {
 			e.Model = "未识别"
 		}
@@ -480,13 +542,23 @@ func (s *Store) importRange(ctx context.Context, src collect.Source, path string
 	if err = s.saveProgress(ctx, tx, key, stamp, read.next); err != nil {
 		return false, err
 	}
+	if src.ReceiptsOnly {
+		if err = updatePiEvidence(ctx, tx, key, delta); err != nil {
+			return false, err
+		}
+	}
 	if src.Agent == "Gemini CLI" {
 		if err = noteGeminiMarkers(ctx, tx, delta); err != nil {
 			return false, err
 		}
 	}
-	if providerOnly {
-		// A pure billing upgrade must never rewrite historical directory evidence.
+	if src.Agent == "Codex" {
+		if err = correctCodexTurns(ctx, tx, key, delta); err != nil {
+			return false, err
+		}
+	}
+	if providerOnly || rulesOnly {
+		// A metadata-only upgrade must never rewrite historical directory evidence.
 		chatPaths = nil
 	}
 	// A rollout may have been archived before its chat mapping appeared.
@@ -502,7 +574,7 @@ func (s *Store) importRange(ctx context.Context, src collect.Source, path string
 			return false, err
 		}
 	}
-	if !replay && (old == originalStamp || old == originalStamp+providerVersion || (antigravity && old == originalStamp+":workspace-v1") ||
+	if !replay && (rulesChanged || old == originalStamp || old == originalStamp+providerVersion || (antigravity && old == originalStamp+":workspace-v1") ||
 		strings.HasPrefix(old, originalStamp+workspaceVersion)) {
 		// Apply new evidence in place, preserving rowids, fork precedence
 		// and measurements. A journal may have different routes on each turn.
@@ -512,7 +584,7 @@ func (s *Store) importRange(ctx context.Context, src collect.Source, path string
 		}
 		defer update.Close()
 		for _, e := range events {
-			if (e.Agent == "Codex" || e.Agent == "Gemini CLI") && e.Provider != "未识别" {
+			if (e.Agent == "Codex" || e.SourceAgent == "Gemini CLI") && e.Provider != "未识别" {
 				_, err = tx.ExecContext(ctx, `UPDATE events SET provider=?
 					WHERE file=? AND id=? AND agent=? AND session=? AND ts=? AND model=?
 					  AND input=? AND cached=? AND output=? AND unsplit=? AND provider='未识别'`,
@@ -521,7 +593,25 @@ func (s *Store) importRange(ctx context.Context, src collect.Source, path string
 					return false, err
 				}
 			}
-			if providerOnly {
+			if rulesChanged && e.PiResponseKey != "" {
+				if _, err = tx.ExecContext(ctx, "UPDATE events SET pi_response_key=? WHERE file=? AND id=? AND agent='Pi' AND pi_response_key=''", e.PiResponseKey, key, e.ID); err != nil {
+					return false, err
+				}
+			}
+			if rulesChanged && (e.InvocationStart > 0 || (!receiptUpgrade && e.Users > 0 && e.Input+e.Output+e.Unsplit == 0)) {
+				if err = insertEvents(ctx, tx, key, []collect.Event{e}); err != nil {
+					return false, err
+				}
+			}
+			if rulesChanged && !receiptUpgrade && src.Agent != "Gemini CLI" && e.Input+e.Output+e.Unsplit > 0 {
+				if _, err = tx.ExecContext(ctx, `UPDATE events SET fast=?1,unpriced_tier=?2
+     WHERE file=?3 AND id=?4 AND ts=?5 AND model=?6 AND input=?7 AND cached=?8 AND output=?9
+       AND (fast IS NOT ?1 OR unpriced_tier<>?2)`,
+					e.Fast, e.UnpricedTier, key, e.ID, e.At, e.Model, e.Input, e.Cached, e.Output); err != nil {
+					return false, err
+				}
+			}
+			if providerOnly || rulesOnly {
 				continue
 			}
 			dir, id := directoryIdentity(e.Dir)
@@ -539,7 +629,7 @@ func (s *Store) importRange(ctx context.Context, src collect.Source, path string
 		s.trackJournal(ctx, src.Agent, path, key, info)
 		return true, nil
 	}
-	if err = applyJournal(ctx, tx, key, src.Agent == "Cursor" && old != "", read.before == nil && !(replay && unchanged), delta, remove, revise); err != nil {
+	if err = applyJournal(ctx, tx, key, src.Agent == "Cursor" && old != "", !src.ReceiptsOnly && read.before == nil && !(replay && unchanged), delta, remove, revise); err != nil {
 		return false, err
 	}
 	for _, q := range quotas {
@@ -569,6 +659,38 @@ func (s *Store) importRange(ctx context.Context, src collect.Source, path string
 	return true, nil
 }
 
+// An older copy can still win deduplication after a journal is moved.
+// Reconcile explicit evidence only, without replacing its measurements,
+// directory or rowid. A partial export without a turn is not evidence.
+func correctCodexTurns(ctx context.Context, tx *sql.Tx, key string, delta []collect.Event) error {
+	for _, e := range delta {
+		if !e.CodexTurnMarked || e.Session == "" {
+			continue
+		}
+		if e.Users > 0 {
+			// The first copy of the prompt may still be pending. Fill its
+			// missing route when a second copy has the first receipt.
+			if _, err := tx.ExecContext(ctx, `UPDATE events SET
+ model=CASE WHEN model='未识别' THEN ?1 ELSE model END,
+ provider=CASE WHEN provider='未识别' THEN ?2 ELSE provider END,
+ effort=CASE WHEN effort='' THEN ?3 ELSE effort END, fast=COALESCE(fast,?4)
+ WHERE id=?5 AND file<>?6 AND agent=?7 AND session=?8 AND ts=?9 AND users=1
+ AND input+output+unsplit=0 AND ((model='未识别' AND ?1<>'未识别') OR (provider='未识别' AND ?2<>'未识别'))`,
+				e.Model, e.Provider, e.Effort, e.Fast, e.ID, key, e.Agent, e.Session, e.At); err != nil {
+				return err
+			}
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE events SET users=0,replies=?
+ WHERE id=? AND agent=? AND session=? AND ts=?
+ AND input=? AND cached=? AND output=? AND unsplit=? AND users>0`,
+			e.Replies, e.ID, e.Agent, e.Session, e.At, e.Input, e.Cached, e.Output, e.Unsplit); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func directoryIdentity(path string) (string, string) {
 	path = strings.TrimRight(path, "/")
 	dir := filepath.Base(strings.TrimSpace(path))
@@ -582,6 +704,14 @@ func directoryIdentity(path string) (string, string) {
 }
 
 type Row struct {
+	pricing.Estimate
+	// Distinct keys can be unioned across hours, dimensions and time ranges.
+	// Only sessions with a user prompt contribute a key.
+	SessionKeys      string `json:"sessionKeys,omitempty"`
+	Questions        int64  `json:"questions,omitempty"`
+	TurnsKnown       int64  `json:"turnsKnown,omitempty"`
+	TurnsUnknown     int64  `json:"turnsUnknown,omitempty"`
+	MissingSession   int64  `json:"missingSession,omitempty"`
 	Day              int    `json:"day"`
 	Hour             int    `json:"hour"`
 	Agent            string `json:"agent"`
@@ -616,7 +746,12 @@ type Row struct {
 }
 
 func (s *Store) Rows(ctx context.Context) ([]Row, error) {
-	rows, err := queryRows(ctx, s.reader)
+	tx, err := s.reader.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	rows, err := queryRows(ctx, tx)
 	if err == nil {
 		s.directoryIndex().display(rows)
 	}
@@ -632,6 +767,10 @@ func queryRows(ctx context.Context, db usageQuerier) ([]Row, error) {
 }
 
 func queryUsageRows(ctx context.Context, db usageQuerier, dirty bool) ([]Row, error) {
+	book, err := loadPrices(ctx, db)
+	if err != nil {
+		return nil, err
+	}
 	prefix := ""
 	if dirty {
 		prefix = changedHoursQuery
@@ -654,20 +793,39 @@ func queryUsageRows(ctx context.Context, db usageQuerier, dirty bool) ([]Row, er
  `+effectiveProviderSQL+` AS effective_provider,
  model,effort,fast,e.bridge='cursor-agent' AS cursor_model,COALESCE(m.new_name,w.root_name,fork_dir,dir) AS effective_dir,
  COALESCE(m.new_id,w.root_id,fork_id,dir_id) AS effective_dir_id,
- SUM(input),SUM(CASE WHEN read_known THEN cached ELSE 0 END),SUM(output),SUM(unsplit),COUNT(*),
+ SUM(input),SUM(CASE WHEN read_known THEN cached ELSE 0 END),SUM(output),SUM(unsplit),COUNT(*) FILTER (WHERE input+output+unsplit>0),
+ COALESCE(SUM(e.user_turns) FILTER (WHERE e.user_turns>0),0),
+ COALESCE(SUM(e.user_turns) FILTER (WHERE e.user_turns>0 AND e.session=''),0),
+ json_group_array(DISTINCT e.session) FILTER (WHERE e.user_turns>0 AND e.session<>''),
+ -- A zero user count is meaningful in a journal. An imported bill, a
+ -- thread-level Work summary, or a NULL counter does not establish zero.
+ COUNT(*) FILTER (WHERE e.user_turns>0 OR (e.user_turns=0 AND (e.session<>'' OR e.source_agent='Pi CLI') AND
+   (e.agent IN ('Codex','Pi','Antigravity','Gemini','DeepSeek Harness')
+     OR (e.agent='ChatGPT Work' AND e.unsplit=0)))),COUNT(*),
  SUM(cache_input), SUM(read_known), SUM(cache_write), SUM(write_known),
  SUM(plain_input), SUM(plain_known), SUM(read_known AND write_known AND plain_known), SUM(tool_input),
  COALESCE(SUM(ttft_ms),0),COUNT(ttft_ms),COALESCE(SUM(generation_ms),0),
- COALESCE(SUM(generated_tokens),0),COUNT(generation_ms),COALESCE(SUM(estimated),0)
+ COALESCE(SUM(generated_tokens),0),COUNT(generation_ms),COALESCE(SUM(estimated),0),
+ -- Per-request billing data stays inside this local query. Only the aggregate
+ -- amounts and coverage enter the hour cache or the browser.
+ json_group_array(json_array(e.ts,input,CASE WHEN read_known THEN cached ELSE -1 END,cache_write,output,
+  -- Keep the native Pi agent/directory while using compatible final receipt
+  -- evidence for Grok API. -1 is an explicit conflict, 2 is an absent tier.
+  COALESCE(CASE WHEN e.provider='Grok API' THEN (
+    SELECT CASE WHEN MAX(g.unpriced_tier)=1 OR MIN(g.fast)<>MAX(g.fast) THEN -1 ELSE MAX(g.fast) END
+     FROM events g WHERE g.id=e.id AND g.provider=e.provider AND g.model=e.model
+       AND g.input=e.input AND g.cached=e.cached AND g.output=e.output
+   ) ELSE fast END,2)))
+ FILTER (WHERE input+output>0 AND unsplit=0 AND unpriced_tier=0 AND invocation_start=0)
  FROM measured_events e LEFT JOIN cursor_switch cs ON cs.id=1
  -- A deleted journal can still win deduplication. Borrow only the directory
  -- from matching copies, and only when they agree on a single path.
  LEFT JOIN (SELECT rowid AS ref, dir AS fork_dir, dir_id AS fork_id FROM events)
- ON ref=CASE WHEN (e.dir_id=?2 AND e.agent IN ('Antigravity','Antigravity CLI'))
+ ON ref=CASE WHEN (e.dir_id=?2 AND e.agent='Antigravity')
   OR e.file IN (SELECT file FROM files WHERE instr(stamp,?4)=0 AND agent IN
     ('Codex','ChatGPT Work','Pi','Antigravity','Antigravity CLI','Gemini CLI','DeepSeek Harness')) THEN (
   SELECT MIN(f.rowid) FROM events f
-  WHERE f.id=e.id AND f.agent=e.agent AND f.session=e.session AND f.ts=e.ts
+  WHERE f.id=e.id AND f.agent=e.agent AND f.source_agent=e.source_agent AND f.session=e.session AND f.ts=e.ts
    AND f.input=e.input AND f.output=e.output AND f.cached=e.cached AND f.unsplit=e.unsplit
    AND f.dir_id NOT IN (?2,'')
    AND ((e.dir_id=?2 AND f.dir_id<>?3)
@@ -684,10 +842,10 @@ func queryUsageRows(ctx context.Context, db usageQuerier, dirty bool) ([]Row, er
  -- Confirmed moves are time bounded. The original receipt stays
  -- intact and each old path can join at most one rule.
  LEFT JOIN directory_moves m ON m.old_id=COALESCE(w.root_id,fork_id,e.dir_id) AND e.ts<m.before_ts
- LEFT JOIN event_timings t ON t.rowid = (
+ LEFT JOIN event_timings t ON input+output+unsplit>0 AND t.rowid = (
   SELECT MIN(rowid) FROM event_timings WHERE id=e.id
  )
- WHERE ts>=?1 AND input+output+unsplit>0
+ WHERE ts>=?1 AND (input+output+unsplit>0 OR e.user_turns>0)
  AND (e.agent!='ChatGPT Work' OR e.unsplit=0 OR NOT EXISTS (
   SELECT 1 FROM events w WHERE w.session=e.session AND w.agent='ChatGPT Work' AND w.input+w.output>0
  ))
@@ -703,18 +861,54 @@ func queryUsageRows(ctx context.Context, db usageQuerier, dirty bool) ([]Row, er
 	for rows.Next() {
 		var r Row
 		var bucket int64
+		var charges, sessionData []byte
+		var observations int64
 		if err = rows.Scan(&bucket, &r.Agent, &r.Provider, &r.Model, &r.Effort, &r.Fast, &r.CursorModel, &r.Dir, &r.dirID,
 			&r.Input, &r.Cached, &r.Output, &r.Unsplit, &r.Calls,
+			&r.Questions, &r.MissingSession, &sessionData, &r.TurnsKnown, &observations,
 			&r.CacheInput, &r.CacheReadCalls, &r.CacheWrite, &r.CacheWriteCalls,
 			&r.PlainInput, &r.PlainCalls, &r.SplitCalls, &r.ToolInput, &r.TTFTms, &r.TTFTSamples,
-			&r.GenerationMS, &r.GeneratedTokens, &r.TPSSamples, &r.EstimatedSamples); err != nil {
+			&r.GenerationMS, &r.GeneratedTokens, &r.TPSSamples, &r.EstimatedSamples, &charges); err != nil {
 			return nil, err
+		}
+		r.TurnsUnknown = observations - r.TurnsKnown
+		if r.Questions > r.MissingSession {
+			// Source adapters already namespace and hash the session. Send a
+			// separate opaque key, never a database value or a journal ID.
+			var keys []string
+			if err := json.Unmarshal(sessionData, &keys); err != nil {
+				return nil, err
+			}
+			for i, key := range keys {
+				keys[i] = collect.Hash("usage-session", key)[:20]
+			}
+			slices.Sort(keys)
+			r.SessionKeys = strings.Join(keys, ",")
+		}
+		var requests [][6]int64
+		if err := json.Unmarshal(charges, &requests); err != nil {
+			return nil, err
+		}
+		// SQLite may encounter duplicates in a different order on the
+		// incremental path. Keep floating point accumulation deterministic.
+		if len(requests) > 1 {
+			slices.SortFunc(requests, func(a, b [6]int64) int { return slices.Compare(a[:], b[:]) })
+		}
+		for _, q := range requests {
+			if q[5] < 0 {
+				continue
+			}
+			count, approx := max(r.PricedCNY, r.PricedUSD), r.Inferred
+			book.Charge(&r.Estimate, r.Provider, r.Model, q[5] == 1, pricing.Request(q[:5]))
+			if q[5] == 2 && max(r.PricedCNY, r.PricedUSD) > count && approx == r.Inferred {
+				r.Inferred++
+			}
 		}
 		// Keep the original receipt intact. Use its path hash to distinguish
 		// placeholders from real folders with the same basename. Old multi-root
 		// receipts may survive after their original journal has disappeared.
 		if (r.Dir == "未识别" && unknownIDs[r.dirID]) ||
-			(r.Dir == "多工作区" && r.dirID == legacyMultiID && (r.Agent == "Antigravity" || r.Agent == "Antigravity CLI")) {
+			(r.Dir == "多工作区" && r.dirID == legacyMultiID && r.Agent == "Antigravity") {
 			r.Dir, r.dirID = defaultDir, ""
 			// Missing client receipts do not establish a filesystem deletion.
 			// Classify by effective client, independently of the model and billing route.

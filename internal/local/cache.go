@@ -20,7 +20,10 @@ CREATE VIEW IF NOT EXISTS measured_events AS ` + measuredQuery + `;`
 const measuredQuery = `
  WITH observations AS (
  SELECT e.*,
-  COALESCE(c.read_known,e.cached>0 AND e.agent!='Gemini CLI') OR COALESCE(x.read_known,0) AS read_known,
+  -- A command launched by another agent is not a human turn. Preserve
+  -- the raw counter for reconciliation. Interactive launchers stay human.
+  CASE WHEN e.caller IN ('Codex','ChatGPT Work','Antigravity') OR e.source_agent='Pi CLI' THEN 0 ELSE e.users END AS user_turns,
+  COALESCE(c.read_known,e.cached>0 AND e.source_agent!='Gemini CLI') OR COALESCE(x.read_known,0) AS read_known,
   COALESCE(c.cache_write,x.cache_write) AS observed_write,
   COALESCE(c.plain_input,x.plain_input) AS observed_plain,
   COALESCE(c.tool_input,0) AS tool_input, COALESCE(c.reasoning,0) AS reasoning,

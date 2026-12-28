@@ -15,9 +15,30 @@ func Discover(home, dataDir string, archives ...string) []Source {
 	for _, fn := range []func(string) []Source{Pi, DSH, Gemini, Codex, Antigravity} {
 		all = append(all, fn(home)...)
 	}
+	// A completed Pi command can be the only copy when --no-session
+	// suppressed the native journal. Revisit a changed history, retaining
+	// older receipts as the caller rotates its local database.
+	if dir := sessionDir(home, ".codex"); dir != "" {
+		path := filepath.Join(dir, "thread_history_1.sqlite")
+		if fi, err := os.Lstat(path); err == nil && fi.Mode().IsRegular() {
+			stamp := piCallerStamp(dir)
+			all = append(all, Source{Agent: "Pi", Files: []string{path}, ReceiptsOnly: true,
+				Resolver: func(string) string { return stamp },
+				Incremental: func(_ string, _ io.Reader, c *Checkpoint, emit func(Event), _ func(Quota)) error {
+					return resumePiReceipts(home, c, emit)
+				},
+				Parse: func(_ string, _ io.Reader, emit func(Event), _ func(Quota)) error {
+					return resumePiReceipts(home, nil, emit)
+				},
+			})
+		}
+	}
 	chatDirs := projectlessDirs(home)
 	resolve := workspaceResolver(home, chatDirs)
 	for i := range all {
+		if all[i].ReceiptsOnly {
+			continue
+		}
 		all[i].Workspace = resolve
 		switch all[i].Agent {
 		case "Codex":

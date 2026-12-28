@@ -2,10 +2,11 @@
 import { computed, ref, onMounted, watch } from 'vue'
 import {
   walletSetup,
+  geminiLinked,
   walletWarning,
   type Websites,
   directCard,
-  type DirectSync,
+  type ManualSources,
   manualReadyAt,
   cooldownLabel,
   type CardRefresh,
@@ -68,7 +69,7 @@ const props = defineProps<{
   refreshing?: string[]
   cardRefresh: Map<string, CardRefresh>
   sources?: ClientSource[]
-  directSync?: DirectSync
+  directSync?: Partial<ManualSources>
   browser?: Websites
   cacheOnly?: boolean
 }>()
@@ -103,7 +104,9 @@ function card(a: AccountView) {
         : undefined
       : a.until
   const direct = props.cacheOnly ? undefined : directCard(a, props.directSync)
-  const setup = props.cacheOnly || direct?.connected ? undefined : walletSetup(a, props.browser)
+  const setup =
+    props.cacheOnly || direct?.connected ? undefined : walletSetup(a, props.browser, props.directSync)
+  const setupGemini = setup?.source === 'gemini' && !!a.wallet?.browserKey && props.browser?.available
   const targetID = !props.cacheOnly && (direct?.connected ? a.id : refreshTarget(a))
   const client = props.sources?.find((s) => s.source === a.quota?.source)
   const cli = client?.source === 'agy' && client.manualOnly
@@ -138,13 +141,24 @@ function card(a: AccountView) {
   const checked = props.checks?.[a.quota?.id || a.id] || 0
   const last = Math.max(checked, updated)
   const stamp = dateTime(last)
-  const result = a.quota?.inactive
-    ? '非当前账号'
-    : a.quota?.failed || direct?.failed
-      ? '刷新失败'
-      : checked > updated
-        ? '未更新'
-        : '已更新'
+  function checkResult() {
+    if (pending) return '刷新中'
+    if (setupGemini) return geminiLinked(a.id, props.browser, props.directSync) ? '已暂停' : '未关联'
+    if (a.quota?.inactive) return '非当前账号'
+    if (a.quota?.failed || direct?.failed) return '刷新失败'
+    if (
+      a.wallet?.source === 'gemini' &&
+      !props.cacheOnly &&
+      geminiLinked(a.id, props.browser, props.directSync)
+    ) {
+      const site = props.browser?.sources.gemini
+      if (site?.state === 'skipped' && site.at >= updated) return '刷新失败'
+      const owner = props.directSync?.sites?.play
+      if (site?.sharedGoogle && owner && props.quotas.some((q) => q.id === owner && q.failed)) return '待更新'
+    }
+    if (a.quota?.source === 'agy' && a.quota.stale) return '待更新'
+    return checked > updated ? '未更新' : '已更新'
+  }
   const alias = a.alias === a.brand || a.alias === a.brand + ' API' ? '' : a.alias
   const name = [alias, a.displayName !== alias && a.displayName].filter(Boolean).join(' · ')
   return {
@@ -154,7 +168,7 @@ function card(a: AccountView) {
     stamp,
     thisYear: last && stamp.slice(0, 4) === localDateTime(props.now).slice(0, 4),
     balanceWarning: a.type === 'api' && walletWarning(direct),
-    result,
+    result: checkResult(),
     updated,
     targetID,
     pending,
@@ -165,6 +179,7 @@ function card(a: AccountView) {
     date,
     expiresAt,
     setup,
+    setupGemini,
     target: subscriptionTarget(a.quota, props.quotas, props.now, props.cacheOnly),
     profile: a.quota && profileSummary(a.quota, props.now),
     notes: a.quota
@@ -485,7 +500,11 @@ defineExpose({ afterEdit })
                 type="button"
                 :class="{ 'refresh-cooldown': a.cooldown }"
                 :disabled="(!a.targetID && !a.setup) || a.pending || !!a.cooldown"
-                :aria-label="'刷新账号 ' + (a.name || a.brand) + (a.cooldown ? '，' + a.cooldown : '')"
+                :aria-label="
+                  (a.setupGemini ? '设置余额同步 ' : '刷新账号 ') +
+                  (a.name || a.brand) +
+                  (a.cooldown ? '，' + a.cooldown : '')
+                "
                 :aria-busy="a.pending"
                 :title="a.hint"
                 @click="
@@ -494,7 +513,7 @@ defineExpose({ afterEdit })
                     : a.targetID && emit('refreshOne', { endpoint: 'refresh-account', id: a.targetID })
                 "
               >
-                {{ a.pending ? '刷新中…' : a.cooldown || '刷新' }}
+                {{ a.pending ? '刷新中…' : a.setupGemini ? '设置同步' : a.cooldown || '刷新' }}
               </button>
               <button type="button" :disabled="cacheOnly" aria-haspopup="dialog" @click="edit(a)">
                 修改资料

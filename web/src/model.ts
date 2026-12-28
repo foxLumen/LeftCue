@@ -109,11 +109,13 @@ export interface Preferences {
 }
 export interface SourceStatus {
   agent: string
+  sourceAgent?: string
   found: number
   updated: number
   failed: number
 }
 export interface Status {
+  priceRevision?: number
   waitForScan?: boolean
   history?: { first: number; last: number }[]
   backfill?: boolean
@@ -143,7 +145,30 @@ export interface CacheUsage {
   splitCalls: number
   toolInput: number
 }
-export interface Usage extends Timing, CacheUsage {
+export interface EstimatedCost {
+  costCny?: number
+  costUsd?: number
+  pricedCny?: number
+  pricedUsd?: number
+  pricedTokensCny?: number
+  pricedTokensUsd?: number
+  blended?: number
+  localReference?: number
+  reviewReference?: number
+  composerReference?: number
+  inferred?: number
+  fxCny?: number
+  fxUsd?: number
+}
+export interface TurnUsage {
+  // Opaque, comma-delimited keys for sessions with user questions.
+  sessionKeys?: string
+  questions?: number
+  turnsKnown?: number
+  turnsUnknown?: number
+  missingSession?: number
+}
+export interface Usage extends Timing, CacheUsage, EstimatedCost, TurnUsage {
   day: number
   hour: number
   agent: string
@@ -878,6 +903,19 @@ export async function api<T>(path: string, method = 'GET', body?: unknown, signa
   })
   if (!response.ok) throw new Error((await response.text()).trim() || '请求失败')
   return response.json()
+}
+
+export interface DeviceName {
+  name: string
+  custom: boolean
+}
+
+// Only a deliberate reset (null) can remove a custom name.
+export async function saveDeviceName(value: string | null) {
+  const name = value?.trim() ?? ''
+  if (value !== null && (!name || [...name].length > 64 || /[\p{Cc}\p{Zl}\p{Zp}\uFFFD]/u.test(value)))
+    throw new Error('请输入 1 至 64 个字符的单行设备名称')
+  return api<DeviceName>('device', 'PUT', { name })
 }
 
 type SnapshotUpdate = Omit<Snapshot, 'rows'> & {

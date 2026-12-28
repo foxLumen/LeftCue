@@ -15,7 +15,7 @@ func BenchmarkDashboardUsage(b *testing.B) {
 	defer s.Close()
 	if _, err := s.db.Exec(`WITH RECURSIVE seq(i) AS (
 		VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<200000
-	) INSERT INTO events SELECT 'sample',i,?+(i/50)*3600,'Pi','API','model','demo','stable',
+	) INSERT INTO events(file,id,ts,agent,provider,model,dir,dir_id,input,cached,output,unsplit,session,effort,fast,users,replies) SELECT 'sample',i,?+(i/50)*3600,'Pi','API','model','demo','stable',
 		30,10,4,0,'','',NULL,0,0 FROM seq`, historyStart().Unix()); err != nil {
 		b.Fatal(err)
 	}

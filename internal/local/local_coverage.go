@@ -2,6 +2,7 @@ package local
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -33,6 +34,13 @@ func currentCursorUsage(a collect.Quota, now, interval int64) bool {
 // Called while holding b.mu. An outdated or unresolvable binding must not
 // initiate a visit. Neither a client login nor a local edit renews a web quota.
 func (b *browserBridge) localCovers(ctx context.Context, site string, now, interval int64, manual bool) bool {
+	// A pending local check must not keep waking the page every five
+	// seconds. Let the worker handle real mismatches and recheck at use.
+	if binding := b.links[site].viaPlay; binding != "" {
+		if _, _, err := b.googleCard(ctx, "", binding); err != nil && !errors.Is(err, errSubscriptionMismatch) {
+			return true
+		}
+	}
 	return b.skipVisit(ctx, site, now, interval, manual, false)
 }
 

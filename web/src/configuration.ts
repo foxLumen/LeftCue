@@ -65,7 +65,7 @@ export function modelItems(input: Usage[], catalog: ModelSpec[] = []) {
     const cursor = row.cursorModel || cursorFormat(row.agent)
     const model = register(row.provider, row.model, cursor, row.effort, row.fast)
     recorded.add(model)
-    return { ...row, model }
+    return { ...row, rawModel: row.model, model }
   })
   for (const { provider, id, agent = '', efforts, fast } of catalog) {
     for (const level of efforts?.length ? efforts : ['']) {

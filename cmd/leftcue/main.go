@@ -46,6 +46,23 @@ func main() {
 	}
 }
 
+// Set only for the container image at link time. Native builds always listen
+// on loopback. Docker forwards its host loopback port over a bridge, while
+// the HTTP Host and Origin checks still require the exact local browser URL.
+var containerImage string
+
+func listenDashboard(port int, container bool) (net.Listener, string, error) {
+	ip := "127.0.0.1"
+	if container {
+		ip = "0.0.0.0"
+	}
+	ln, err := net.Listen("tcp4", net.JoinHostPort(ip, strconv.Itoa(port)))
+	if err != nil {
+		return nil, "", err
+	}
+	return ln, net.JoinHostPort("127.0.0.1", strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)), nil
+}
+
 func run() error {
 	config, err := os.UserConfigDir()
 	if err != nil {
@@ -58,6 +75,7 @@ func run() error {
 	port := flag.Int("port", 18426, "仅监听 127.0.0.1 的端口")
 	dir := flag.String("data-dir", filepath.Join(config, "LeftCue"), "LeftCue 专用数据目录")
 	noScan := flag.Bool("no-scan", false, "仅查看缓存，不读取 Agent 文件")
+	prices := flag.Bool("price-sync", false, "每天从公开价表和欧洲央行读取模型价格和汇率")
 	accounts := flag.Bool("account-sync", false, "按页面与 Agent 活动只读核对本机账号和已连接的官网")
 	grokDir := flag.String("grok-dir", "", "可选的 Grok 官网原始 CSV 归档目录")
 	archive := flag.String("import-grok-archive", "", "只增量导入指定目录的 Grok CSV 后退出")
@@ -123,7 +141,7 @@ func run() error {
 	if err != nil {
 		return errors.New("缺少网页资源，请先运行 make build")
 	}
-	ln, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(*port)))
+	ln, host, err := listenDashboard(*port, containerImage == "yes")
 	if err != nil {
 		return fmt.Errorf("监听失败，请检查是否已启动 LeftCue 或指定 -port: %w", err)
 	}
@@ -142,6 +160,11 @@ func run() error {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	if *prices && !*noScan {
+		done := make(chan struct{})
+		go func() { defer close(done); store.RunPriceSync(ctx) }()
+		defer func() { cancel(); <-done }()
+	}
 	var syncer *local.QuotaSync
 	if *accounts && !*noScan {
 		syncer, err = local.NewQuotaSync(ctx, store, accountReaders(home))
@@ -176,7 +199,6 @@ func run() error {
 		return collect.Discover(home, *dir, *grokDir)
 	}
 	refresh := func() bool { return ctx.Err() == nil && store.Refresh(ctx, discover) }
-	host := ln.Addr().String()
 	server := &http.Server{Handler: store.Handler(host, assets, refresh, syncer), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(ln) }()

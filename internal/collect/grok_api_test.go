@@ -167,3 +167,20 @@ func TestGrokAPIDiscovery(t *testing.T) {
 		t.Fatal(src)
 	}
 }
+
+func TestGrokAPIResponseTier(t *testing.T) {
+	for _, tc := range []struct {
+		tier     string
+		unpriced bool
+	}{{"priority", false}, {"standard", false}, {"default", false}, {"", false}, {"flex", true}, {"fast", true}, {"future", true}} {
+		line := strings.Replace(grokFinal, `"type":`, `"service_tier":"priority","request":{"service_tier":"priority"},"type":`, 1)
+		if tc.tier != "" {
+			line = strings.Replace(line, `"model":`, `"service_tier":"`+tc.tier+`","model":`, 1)
+		}
+		got := grokEvents(t, "test", line)
+		if len(got) != 1 || got[0].UnpricedTier != tc.unpriced || (got[0].Fast == nil) != (tc.unpriced || tc.tier == "") ||
+			(got[0].Fast != nil && *got[0].Fast) != (tc.tier == "priority") {
+			t.Errorf("response tier %q: %+v", tc.tier, got)
+		}
+	}
+}

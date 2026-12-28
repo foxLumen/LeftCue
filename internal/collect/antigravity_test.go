@@ -81,7 +81,8 @@ func TestAntigravityMetadataAndForks(t *testing.T) {
 	cli := filepath.Join(home, ".gemini", "antigravity-cli", "conversations")
 	antiTestDB(t, cli, "00000000-0000-0000-0000-000000000004", 17, antiFixture(1, antiFixture(1, root)))
 	sources := Antigravity(home)
-	if len(sources) != 2 || len(sources[0].Files) != 2 || len(sources[1].Files) != 1 {
+	if len(sources) != 2 || len(sources[0].Files) != 2 || len(sources[1].Files) != 1 ||
+		sources[0].Agent != "Antigravity" || sources[1].Agent != "Antigravity CLI" {
 		t.Fatal("unexpected source discovery")
 	}
 	var first []Event
@@ -95,7 +96,8 @@ func TestAntigravityMetadataAndForks(t *testing.T) {
 				t.Fatalf("unexpected conversation counts: %+v", events)
 			}
 			for i, e := range events {
-				if e.Agent != src.Agent || e.Provider != "Google 订阅" || e.Model != "gemini-test" ||
+				if e.Agent != "Antigravity" || e.SourceAgent != src.Agent ||
+					e.Provider != "Google 订阅" || e.Model != "gemini-test" ||
 					e.Effort != "high" || e.At != 1770000000 || e.Dir != "/tmp/development project" ||
 					e.Session != Hash("antigravity", "original-session") || e.ID == "" {
 					t.Fatalf("unexpected attribution: %+v", e)
@@ -186,7 +188,8 @@ func TestAntigravityWorkspace(t *testing.T) {
 func TestAntigravityStepRevisions(t *testing.T) {
 	dir := t.TempDir()
 	path := antiTestDB(t, dir, "source", 17, antiFixture(7, "file:///tmp/first"))
-	src := Antigravity(t.TempDir())[1]
+	// A copied CLI trajectory can be opened through the desktop profile.
+	src := Antigravity(t.TempDir())[0]
 	var checkpoint Checkpoint
 	check := func() {
 		t.Helper()
@@ -199,6 +202,11 @@ func TestAntigravityStepRevisions(t *testing.T) {
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("step replay differs: %+v vs %+v", got, want)
+		}
+		for _, e := range got {
+			if e.Agent != "Antigravity" || e.SourceAgent != "Antigravity CLI" {
+				t.Fatalf("lost trajectory source: %+v", e)
+			}
 		}
 	}
 	check()

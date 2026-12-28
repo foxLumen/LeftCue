@@ -154,14 +154,27 @@ func (s codexSettings) apply(e *Event) {
 	} else if s.Reasoning != "" {
 		e.Effort = s.Reasoning
 	}
-	if s.Fast != nil {
-		e.Fast = s.Fast
-	} else {
-		switch s.ServiceTier {
-		case "priority", "fast", "default", "standard", "flex":
-			fast := s.ServiceTier == "priority" || s.ServiceTier == "fast"
-			e.Fast = &fast
+	s.applyTier(e)
+}
+
+func (s codexSettings) applyTier(e *Event) {
+	switch s.ServiceTier {
+	case "":
+		if s.Fast == nil {
+			return
 		}
+	case "priority", "fast", "default", "standard", "auto":
+	default:
+		// A generic fast=false flag does not identify the cost of Flex,
+		// Batch or a service tier introduced after this version.
+		e.Fast, e.UnpricedTier = nil, true
+		return
+	}
+	e.UnpricedTier = false
+	e.Fast = s.Fast
+	if e.Fast == nil {
+		fast := s.ServiceTier == "priority" || s.ServiceTier == "fast"
+		e.Fast = &fast
 	}
 }
 
@@ -173,9 +186,10 @@ type codexEntry struct {
 	Payload   struct {
 		codexSettings
 		Type, ID, Originator, Phase string
-		Provider                    string        `json:"model_provider"`
-		Scoped                      bool          `json:"account_scoped"`
-		Source                      string        `json:"thread_source"`
+		Provider                    string      `json:"model_provider"`
+		Scoped                      bool        `json:"account_scoped"`
+		ThreadSource                codexOrigin `json:"thread_source"`
+		Source                      codexOrigin
 		HistoryStart                int           `json:"subagent_history_start_ordinal"`
 		Fork                        string        `json:"forked_from_id"`
 		Thread                      string        `json:"thread_id"`
@@ -198,6 +212,35 @@ type codexEntry struct {
 	}
 }
 
+// Session metadata has used both a string and a tagged object for
+// delegated work. Inspect the discriminator, never retain its payload.
+type codexOrigin bool
+
+func automatedTurn(kind string) bool {
+	switch kind {
+	case "subagent", "guardian_review", "automation", "automation_run", "scheduled", "scheduled_task", "heartbeat", "cron":
+		return true
+	}
+	return false
+}
+
+func (o *codexOrigin) UnmarshalJSON(data []byte) error {
+	var kind string
+	if json.Unmarshal(data, &kind) == nil {
+		*o = codexOrigin(automatedTurn(kind))
+		return nil
+	}
+	var tagged map[string]json.RawMessage
+	if json.Unmarshal(data, &tagged) == nil {
+		for tag := range tagged {
+			if automatedTurn(tag) {
+				*o = true
+			}
+		}
+	}
+	return nil
+}
+
 // Only the legacy window fallback needs all provider hints to agree.
 func (e *codexEntry) conflictsWithOpenAI() bool {
 	p := &e.Payload
@@ -209,6 +252,8 @@ func (e *codexEntry) conflictsWithOpenAI() bool {
 type codexTurn struct {
 	ID                  string
 	Native, User, Reply bool
+	Automatic, Foreign  bool
+	UserAt              int64
 	Events              []Event
 	Covered             int // records already included in the cumulative baseline
 	StartedID           string
@@ -394,13 +439,42 @@ func resumeCodex(path string, r io.Reader, c *Checkpoint, emit func(Event), repo
 				break
 			}
 		}
+		// A prompt has the same ID whether still pending, archived or
+		// metered. A foreign receipt in a fork is evidence of replay,
+		// not an unanswered question in the child. A few legacy journals
+		// lack a start timestamp, so use their first receipt's time.
+		prompt := turn.User && (len(unique) > 0 || len(turn.Events) == 0 && !turn.Foreign)
+		if prompt {
+			e := base
+			e.At, e.Users, e.Provider = turn.UserAt, 1, codexProvider(provider, subscribed)
+			if len(unique) > 0 {
+				first := unique[0]
+				e.CodexTurnMarked = true
+				if e.At <= 0 {
+					e.At = first.At
+				}
+				e.Model, e.Effort, e.Dir, e.Fast, e.Caller = first.Model, first.Effort, first.Dir, first.Fast, first.Caller
+				if first.Provider != "未识别" || !subscribed {
+					e.Provider = first.Provider
+				}
+			}
+			if turn.ID != "" {
+				e.ID = Hash("codex-prompt", turn.ID)
+			} else if turn.UserAt > 0 {
+				e.ID = Hash("codex-prompt", base.Session, strconv.FormatInt(turn.UserAt, 10))
+			} else if len(unique) > 0 {
+				e.ID = Hash("codex-prompt-receipt", unique[0].ID)
+			}
+			if e.At > 0 && !seen[e.ID] {
+				seen[e.ID] = true
+				emit(e)
+			}
+		}
 		for i, e := range unique {
 			if e.Provider == "未识别" && subscribed {
 				e.Provider = codexProvider(provider, true)
 			}
-			if i == 0 && turn.User {
-				e.Users = 1
-			}
+			e.CodexTurnMarked = (i == 0 && prompt) || automation || turn.Automatic
 			if i == len(unique)-1 && turn.User && turn.Reply {
 				e.Replies = 1
 			}
@@ -453,6 +527,8 @@ func resumeCodex(path string, r io.Reader, c *Checkpoint, emit func(Event), repo
 					return nil // Cannot reconcile it with the thread summary.
 				}
 				base.Agent = "ChatGPT Work"
+			case "T3 Code":
+				base.Caller = "T3 Code"
 			case "orca_desktop":
 				base.Caller = "Orca"
 			}
@@ -461,17 +537,20 @@ func resumeCodex(path string, r io.Reader, c *Checkpoint, emit func(Event), repo
 			if owner != "" {
 				base.Session = Hash("codex", owner)
 			}
-			automation = p.Source == "subagent" || p.Source == "guardian_review"
+			automation = bool(p.ThreadSource || p.Source) || p.HistoryStart > 0
 			historyStart, inherited = p.HistoryStart, p.Fork != "" || p.HistoryStart > 0
 			p.codexSettings.apply(&base)
-			continue
-		}
-		if p.Thread != "" && owner != "" && p.Thread != owner {
 			continue
 		}
 		kind := entry.Type
 		if kind == "event_msg" {
 			kind = p.Type
+		}
+		if p.Thread != "" && owner != "" && p.Thread != owner {
+			if (kind == "token_usage_record" || kind == "token_count") && (p.Turn == "" || turn.ID == "" || p.Turn == turn.ID) {
+				turn.Foreign = true
+			}
+			continue
 		}
 		mismatch := p.Turn != "" && turn.ID != "" && p.Turn != turn.ID
 		if mismatch && kind == "task_complete" {
@@ -500,12 +579,16 @@ func resumeCodex(path string, r io.Reader, c *Checkpoint, emit func(Event), repo
 			turnConflict = turnConflict || entry.conflictsWithOpenAI()
 		case "task_started":
 			turn.StartedID = p.Turn
+			turn.Automatic = automation || automatedTurn(p.Attribution.Trigger)
 			switch p.Attribution.Trigger {
 			case "composer", "exec", "realtime":
-				turn.User = !automation
+				turn.User, turn.UserAt = !turn.Automatic, at
 			}
 		case "user_message":
-			turn.User = !automation
+			turn.User = !automation && !turn.Automatic
+			if turn.UserAt <= 0 {
+				turn.UserAt = at
+			}
 		case "task_complete":
 			turn.Reply = true
 			if !turn.Completed {
@@ -533,6 +616,8 @@ func resumeCodex(path string, r io.Reader, c *Checkpoint, emit func(Event), repo
 				}
 			}
 			e := base
+			// Receipt-level overrides apply only to this event.
+			p.codexSettings.applyTier(&e)
 			if base.Agent == "Codex" && orca[owner][turn.ID] {
 				e.Caller = "Orca"
 			}
@@ -574,7 +659,8 @@ func resumeCodex(path string, r io.Reader, c *Checkpoint, emit func(Event), repo
 			}
 			// This legacy fallback is verified only for direct Codex snapshots.
 			// Do not extend it to delegated calls or set subscribed.
-			if e.Agent == "Codex" && e.Caller == "" && e.Provider == "未识别" && provider == "openai" &&
+			// T3 Code is an interactive launcher. Preserve its existing billing evidence.
+			if e.Agent == "Codex" && (e.Caller == "" || e.Caller == "T3 Code") && e.Provider == "未识别" && provider == "openai" &&
 				!sessionConflict && !turnConflict && !entry.conflictsWithOpenAI() &&
 				p.Limits.legacySubscription(at) {
 				e.Provider = "ChatGPT 订阅"

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -65,6 +66,7 @@ func (q *pendingQuestions) flush(route Event, emit func(Event)) {
 	for _, question := range *q {
 		if route.Agent != "" {
 			question.Bridge = route.Bridge
+			question.PiResponseKey = route.PiResponseKey
 		}
 		if route.Model != "" {
 			question.Model, question.Provider, question.Effort = route.Model, route.Provider, route.Effort
@@ -284,11 +286,15 @@ func resumePi(path string, r io.Reader, c *Checkpoint, emit func(Event), caller 
 				}
 				// Pi can record the same final response as an API export. Keep
 				// the Pi identity, but use their shared response identity.
-				if e.Provider == grokAPIProvider && e.Input+e.Output+e.Unsplit > 0 {
+				if e.Input+e.Output+e.Unsplit > 0 {
 					var responseID string
-					if json.Unmarshal(m.ResponseID, &responseID) == nil {
-						if id := grokResponseID(responseID); id != "" {
-							e.ID = id
+					if json.Unmarshal(m.ResponseID, &responseID) == nil && strings.TrimSpace(responseID) != "" && len(responseID) <= 256 {
+						if e.Provider == grokAPIProvider {
+							if id := grokResponseID(responseID); id != "" {
+								e.ID = id
+							}
+						} else {
+							e.PiResponseKey = Hash("pi-response", provider, responseID)
 						}
 					}
 				}

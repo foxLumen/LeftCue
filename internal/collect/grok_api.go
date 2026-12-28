@@ -83,7 +83,8 @@ func (u grokUsage) apply(e *Event) bool {
 // Do not decode headers, request contents, generated output or tool calls.
 type grokResponse struct {
 	ID, Model, Status, Object string
-	CreatedAt                 int64 `json:"created_at"`
+	CreatedAt                 int64  `json:"created_at"`
+	ServiceTier               string `json:"service_tier"`
 	Reasoning                 struct{ Effort string }
 	Usage                     grokUsage
 }
@@ -145,6 +146,16 @@ func (r grokReceipt) event() (Event, bool) {
 	}
 	if filepath.IsAbs(r.Cwd) && !strings.ContainsAny(r.Cwd, "\x00\r\n") {
 		e.Dir = r.Cwd
+	}
+	// Only the final response establishes the service tier. Disregard
+	// request settings and any tier on the enclosing stream event.
+	switch resp.ServiceTier {
+	case "":
+	case "priority", "default", "standard":
+		priority := resp.ServiceTier == "priority"
+		e.Fast = &priority
+	default:
+		e.UnpricedTier = true
 	}
 	switch resp.Reasoning.Effort {
 	case "off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra":

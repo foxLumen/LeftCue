@@ -11,10 +11,10 @@ import (
 // Confirm only an exact receipt shared by all copies. In particular a later
 // archive cannot make a conflicting route disappear behind the first rowid.
 const sameGeminiReceipt = `(e.session,e.ts,e.model,e.input,e.cached,e.output,e.unsplit)`
-const geminiEligible = `e.agent='Gemini CLI' AND e.provider='未识别' AND e.session<>''
+const geminiEligible = `e.source_agent='Gemini CLI' AND e.provider='未识别' AND e.session<>''
  AND e.input+e.output+e.unsplit>0 AND NOT EXISTS (
   SELECT 1 FROM events d WHERE d.id=e.id AND
-   (d.agent<>e.agent OR d.provider<>e.provider OR
+   (d.agent<>e.agent OR d.source_agent<>e.source_agent OR d.provider<>e.provider OR
     (d.session,d.ts,d.model,d.input,d.cached,d.output,d.unsplit)<>` + sameGeminiReceipt + `)
  )`
 
@@ -30,7 +30,7 @@ const confirmedGemini = `EXISTS (
 const cursorBillingRoute = `(e.agent IN ('Cursor','Grok Bot') OR e.bridge='cursor-agent')`
 
 const effectiveProviderSQL = `CASE
- WHEN e.agent='Gemini CLI' AND e.provider='未识别' AND ` + confirmedGemini + ` THEN 'Gemini API'
+ WHEN e.source_agent='Gemini CLI' AND e.provider='未识别' AND (` + confirmedGemini + ` OR ` + confirmedGeminiQuestion + `) THEN 'Gemini API'
  WHEN e.provider='未识别' AND ` + cursorBillingRoute + ` AND cs.cutoff IS NOT NULL
  THEN CASE WHEN e.ts<cs.cutoff THEN 'Cursor 订阅' ELSE 'Grok 订阅' END
  ELSE e.provider END`
@@ -39,7 +39,7 @@ const effectiveProviderSQL = `CASE
 // Persist only the fact that evidence exists, without any authentication data.
 func noteGeminiMarkers(ctx context.Context, tx *sql.Tx, events []collect.Event) error {
 	for _, e := range events {
-		if !e.GeminiBillingMarked || e.Agent != "Gemini CLI" || e.Input+e.Output+e.Unsplit <= 0 {
+		if !e.GeminiBillingMarked || e.SourceAgent != "Gemini CLI" || e.Input+e.Output+e.Unsplit <= 0 {
 			continue
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO gemini_provider_evidence(id,confirmed)

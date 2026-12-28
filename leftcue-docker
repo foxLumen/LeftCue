@@ -1,0 +1,43 @@
+#!/bin/sh
+# Pass through Compose commands. Only existing, non-symlink session folders
+# are eligible. The generated file contains no host values or credentials.
+set -eu
+cd "$(dirname "$0")"
+case "${HOME:-}" in /*) ;; *) echo 'Set HOME to an absolute path.' >&2; exit 1;; esac
+if [ -z "${LEFTCUE_DEVICE_NAME:-}" ]; then
+    LEFTCUE_DEVICE_NAME=$(scutil --get ComputerName 2>/dev/null || hostname || echo Docker)
+fi
+if [ -z "${TZ:-}" ]; then
+    zone=$(readlink /etc/localtime || true)
+    case "$zone" in
+        */zoneinfo/*) TZ=${zone##*/zoneinfo/} ;;
+        *) TZ=$(cat /etc/timezone 2>/dev/null || echo UTC) ;;
+    esac
+fi
+# On Linux match the owner of private journals instead of widening their mode.
+if [ -z "${LEFTCUE_USER:-}" ] && [ "$(id -u)" != 0 ]; then
+    LEFTCUE_USER="$(id -u):$(id -g)"
+fi
+export LEFTCUE_DEVICE_NAME TZ LEFTCUE_USER
+source_mounts() {
+    printf 'services:\n  leftcue:\n    volumes:\n      - data:/data\n'
+    [ "${LEFTCUE_IMPORT_ONLY:-0}" = 1 ] && return 0
+    for rel in .codex/sessions .codex/archived_sessions .pi/agent/sessions .dsh/sessions \
+               .gemini/tmp .gemini/antigravity/conversations .gemini/antigravity-cli/conversations; do
+        dir=$HOME
+        for part in $(printf '%s' "$rel" | tr / ' '); do
+            dir=$dir/$part
+            [ -d "$dir" ] && [ ! -L "$dir" ] || continue 2
+        done
+        cat <<MOUNT
+      - type: bind
+        source: "\${HOME}/$rel"
+        target: "/sessions/$rel"
+        read_only: true
+        bind:
+          create_host_path: false
+MOUNT
+    done
+}
+if [ "$#" = 0 ]; then set -- up -d; fi
+source_mounts | docker compose -f compose.yaml -f - "$@"

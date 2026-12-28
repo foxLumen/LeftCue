@@ -23,3 +23,83 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: make build && make test
+
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build and exercise the Web image
+        env:
+          LEFTCUE_IMAGE: leftcue:ci
+          LEFTCUE_DEVICE_NAME: Test workstation
+          LEFTCUE_PRICE_SYNC: "false"
+        run: |
+          set -eu
+          docker build -t "$LEFTCUE_IMAGE" .
+          export DOCKER_CONFIG="${DOCKER_CONFIG:-$HOME/.docker}"
+          export HOME="$RUNNER_TEMP/leftcue-fixture"
+          umask 077
+          mkdir -p "$HOME/.pi/agent/sessions"
+          now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          cat > "$HOME/.pi/agent/sessions/test.jsonl" <<END
+          {"type":"session","id":"example","cwd":"/example"}
+          {"type":"message","id":"q","timestamp":"$now","message":{"role":"user","content":"example"}}
+          {"type":"message","id":"a","timestamp":"$now","message":{"role":"assistant","usage":{"input":12,"output":3}}}
+          END
+          trap './leftcue-docker down -v' EXIT
+          ./leftcue-docker up -d --pull never
+          url=http://127.0.0.1:18426
+          curl --retry 15 --retry-all-errors --retry-delay 1 -fsS "$url/" | grep -q 'index-'
+          curl -fsS "$url/api/device" | grep -q 'Test workstation'
+          verify_usage() {
+            for i in {1..15}; do
+              if curl -fs "$url/api/state" | jq -e '([.rows[].total] | add) == 15' >/dev/null; then return 0; fi
+              sleep 1
+            done
+            ./leftcue-docker logs
+            return 1
+          }
+          verify_usage
+          docker inspect "$(./leftcue-docker ps -q leftcue)" | jq -e '.[0].Mounts | any(.Type == "bind" and .RW == false)'
+          ./leftcue-docker down
+          LEFTCUE_IMPORT_ONLY=1 ./leftcue-docker up -d --pull never
+          verify_usage
+          test "$(curl -s -H 'Host: example.invalid' -o /dev/null -w '%{http_code}' "$url/api/state")" = 403
+
+  publish:
+    if: github.event_name == 'push' && github.repository == 'foxLumen/LeftCue' && startsWith(github.ref, 'refs/tags/v')
+    needs: [tests, container]
+    concurrency: leftcue-web-publish
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Publish stable Web image for Linux amd64 and arm64
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 0
+          image=ghcr.io/foxlumen/leftcue
+          echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          # Re-running a historical tag must never roll back the default image.
+          newest=$(git ls-remote --tags --refs origin 'v*' | cut -f2 | sed 's#refs/tags/##' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          tags=(-t "$image:$GITHUB_REF_NAME")
+          if [[ "$newest" == "$GITHUB_REF_NAME" ]]; then tags+=(-t "$image:latest"); fi
+          docker buildx create --driver docker-container --use
+          docker buildx build --platform linux/amd64,linux/arm64 --push \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            "${tags[@]}" .
+          # A new GHCR package must be made public before anonymous installs work.
+          clean=$(mktemp -d)
+          for tag in "$GITHUB_REF_NAME" latest; do
+            for arch in amd64 arm64; do
+              docker --config "$clean" pull --platform "linux/$arch" "$image:$tag"
+            done
+          done

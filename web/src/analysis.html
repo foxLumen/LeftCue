@@ -1,6 +1,7 @@
 <div class="ua-main" data-ui="analysis">
   <div class="range-row">
     <h3>用量趋势</h3>
+    <div class="ua-modes" role="group" aria-label="估算费用币种" data-ui="currency"></div>
     <div class="ua-date" data-ui="period" role="group" aria-label="选择统计日期"></div>
   </div>
   <div class="ua-filters" data-ui="filters" role="group" aria-label="筛选用量"></div>
@@ -44,6 +45,11 @@
       <div data-ui="times"></div>
     </div>
   </section>
+  <details class="ua-pricing" data-ui="pricing" hidden>
+    <summary data-ui="pricingSummary"></summary>
+    <div data-ui="pricingInfo"></div>
+    <div class="ua-grid" data-ui="pricingGrid"></div>
+  </details>
   <div class="ua-axis">
     <div data-ui="axes" class="ua-fields"></div>
     <div class="ua-options">

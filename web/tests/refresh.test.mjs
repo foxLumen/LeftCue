@@ -162,6 +162,7 @@ function fixture(t) {
       events.push(after ? 'GET after ' + after : 'GET')
       return io.read(after, signal)
     },
+    googleTarget: () => io.googleTarget?.(),
     check(body) {
       events.push(body)
       return io.post()
@@ -478,9 +479,11 @@ test('cache-only visits display the local snapshot and never initiate checks', a
   io.read = async () => ({ cacheOnly: true, sync: { running: false } })
   schedule.visit('accounts', both)
   await settled()
+  schedule.manual()
+  await settled()
   t.mock.timers.tick(900_000)
   await settled()
-  assert.deepEqual(events, ['GET'])
+  assert.deepEqual(events, ['GET', 'GET'])
 })
 
 test('manual refresh just before the automatic deadline replaces that deadline', async (t) => {
@@ -495,7 +498,7 @@ test('manual refresh just before the automatic deadline replaces that deadline',
   t.mock.timers.tick(1)
   pending.resolve({ sync: { running: false } })
   await settled()
-  assert.deepEqual(events, ['GET', { page: 'accounts', section: 'both', mode: 'manual' }, 'GET'])
+  assert.deepEqual(events, [{ page: 'accounts', section: 'both', mode: 'manual' }, 'GET'])
 })
 
 test('stale POST after a tab switch does not enqueue reads or replace the current deadline', async (t) => {
@@ -695,14 +698,14 @@ test('refresh all includes collapsed accounts without resuming background checks
   schedule.visit('accounts', neither)
   await settled()
   events.length = 0
-  io.read = async () => ({ sync: { running: events.length === 3 } })
+  io.read = async () => ({ sync: { running: events.length === 2 } })
   schedule.manual()
   await settled()
   t.mock.timers.tick(1200)
   await settled()
   t.mock.timers.tick(900000)
   await settled()
-  assert.deepEqual(events, ['GET', { page: 'accounts', section: 'both', mode: 'manual' }, 'GET', 'GET'])
+  assert.deepEqual(events, [{ page: 'accounts', section: 'both', mode: 'manual' }, 'GET', 'GET'])
 })
 
 test('other cards can finish while a first POST is still pending, without repeating it', async (t) => {
@@ -780,15 +783,18 @@ test('manual feedback precedes the first read, coalesces duplicate clicks and cl
   schedule.manual()
   schedule.manual()
   assert.equal(busy.at(-1), 'manual')
-  assert.deepEqual(events, ['GET'])
+  const check = { page: 'accounts', section: 'both', mode: 'manual' }
+  assert.deepEqual(events, [check])
+  await settled()
+  assert.deepEqual(events, [check, 'GET'])
   gate.reject(new Error('unavailable'))
   await settled()
-  assert.deepEqual(events, ['GET', 'error-read'])
+  assert.deepEqual(events, [check, 'GET', 'error-read'])
   assert.equal(busy.at(-1), 'idle')
   io.read = async () => ({ sync: { running: false } })
   schedule.manual()
   await settled()
-  assert.deepEqual(events.slice(2), ['GET', { page: 'accounts', section: 'both', mode: 'manual' }, 'GET'])
+  assert.deepEqual(events.slice(3), ['GET', check, 'GET'])
   assert.equal(busy.at(-1), 'idle')
 })
 
@@ -945,4 +951,28 @@ test('refresh-all can check another login before its sibling cools down', async 
   assert.equal(refreshAllAt([], sync, undefined, false, logins), 260)
   sync.manualReadyAt.cli = 700
   assert.equal(refreshAllAt([], sync, undefined, false, logins), 530)
+})
+
+test('one explicit manual POST includes Google even if the page hides before the response', async (t) => {
+  const { events, io, schedule } = fixture(t)
+  const googleId = 'agy-' + 'a'.repeat(32)
+  io.googleTarget = () => googleId
+  schedule.visit('accounts', wallets)
+  await settled()
+  const blocked = Promise.withResolvers()
+  io.post = () => blocked.promise
+  schedule.manual()
+  assert.deepEqual(events.at(-1), { page: 'accounts', section: 'both', mode: 'manual', googleId })
+  schedule.visit(undefined, neither)
+  blocked.resolve({ running: true, next: 5 })
+  await settled()
+  t.mock.timers.tick(5000)
+  await settled()
+  assert.deepEqual(
+    events.filter((event) => event.mode),
+    [
+      { page: 'accounts', section: 'api', mode: 'auto' },
+      { page: 'accounts', section: 'both', mode: 'manual', googleId },
+    ],
+  )
 })

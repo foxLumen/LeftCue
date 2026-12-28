@@ -43,8 +43,8 @@ func Antigravity(home string) []Source {
 	return sources
 }
 
-// Field numbers follow the installed Cortex protobuf descriptors. Skip all
-// other fields, notably tool arguments, prompts, headers and error details.
+// Field numbers follow the installed Cortex protobuf descriptors. Tool
+// receipts are inspected separately and never added to the checkpoint.
 type antiMessage []byte
 
 func (m antiMessage) field(number protowire.Number, kind protowire.Type) antiMessage {
@@ -228,6 +228,7 @@ func resumeAntigravity(path string, _ io.Reader, c *Checkpoint, emit func(Event)
 	if source == 17 { // CORTEX_TRAJECTORY_SOURCE_CLI
 		base.Agent = "Antigravity CLI"
 	}
+	base.NormalizeAgent()
 	next := antiState{Conversation: Hash(cascade), Steps: map[int64]antiStep{}, Generators: map[string]antiGeneration{}}
 	if next.Conversation != prev.Conversation {
 		prev = antiState{}
@@ -258,7 +259,8 @@ func resumeAntigravity(path string, _ io.Reader, c *Checkpoint, emit func(Event)
 		if e.ID == "" {
 			continue
 		}
-		e.Dir, e.Agent, e.Provider = base.Dir, base.Agent, base.Provider
+		e.Dir, e.Provider = base.Dir, base.Provider
+		e.Agent, e.SourceAgent = base.Agent, base.SourceAgent
 		if kind == 14 {
 			pending = append(pending, e)
 			continue
@@ -277,6 +279,9 @@ func resumeAntigravity(path string, _ io.Reader, c *Checkpoint, emit func(Event)
 		return err
 	}
 	pending.flush(Event{}, emit)
+	if err := antiExecReceipts(db, base.Dir, emit); err != nil {
+		return err
+	}
 	return c.save(next)
 }
 

@@ -245,3 +245,85 @@ func TestUnresolvedEventsIndexUpgrade(t *testing.T) {
 		t.Fatal("provider check did not use the partial index", err)
 	}
 }
+
+func TestConfirmedGeminiQuestionFollowsOnlyItsReceipt(t *testing.T) {
+	s := openTest(t)
+	ctx := t.Context()
+	src := collect.Gemini(t.TempDir())[0]
+	dir := t.TempDir()
+	const journal = `{"sessionId":"same"}
+{"type":"user","id":"first","timestamp":"2026-05-01T00:00:01Z","content":"synthetic"}
+{"type":"gemini","id":"one","timestamp":"2026-05-01T02:00:01Z","model":"example","tokens":{"input":4,"output":2}}
+{"type":"user","id":"second","timestamp":"2026-05-01T04:00:01Z","content":"synthetic"}
+{"type":"gemini","id":"two","timestamp":"2026-05-01T04:00:02Z","model":"example","tokens":{"input":4,"output":2}}
+`
+	put := func(name, body string) {
+		t.Helper()
+		path := filepath.Join(dir, name+".jsonl")
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := s.importFile(ctx, src, path); err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+	}
+	check := func(wantAPI int64) {
+		t.Helper()
+		rows, err := queryRows(ctx, s.reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var api, total, questions, allQuestions, sessions int64
+		for _, r := range rows {
+			total += r.Total
+			allQuestions += r.Questions
+			if r.Provider == "Gemini API" {
+				api += r.Total
+				questions += r.Questions
+				if r.SessionKeys != "" {
+					sessions++
+				}
+			}
+		}
+		if total != 12 || allQuestions != 2 || api != 6*wantAPI || questions != wantAPI || sessions != wantAPI {
+			t.Fatalf("API tokens %d, questions %d, sessions %d, all tokens %d, all questions %d", api, questions, sessions, total, allQuestions)
+		}
+		checkHours(t, s, rows)
+	}
+	put("a", journal)
+	check(0)
+	id := collect.Hash("gemini", "gemini", "one")
+	if err := s.ConfirmGeminiAPI(ctx, []string{id}); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+	// Simulate a database with a confirmation made before prompt links
+	// were recorded. Re-read only once and preserve stable event rowids.
+	var before, after int64
+	if err := s.db.QueryRow("SELECT rowid FROM events WHERE id=?", id).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("DELETE FROM gemini_questions; UPDATE files SET stamp=replace(stamp,':turns-v1','')"); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []bool{true, false} {
+		if ok, err := s.importFile(ctx, src, filepath.Join(dir, "a.jsonl")); err != nil || ok != want {
+			t.Fatal("unexpected replay", ok, err)
+		}
+	}
+	if err := s.db.QueryRow("SELECT rowid FROM events WHERE id=?", id).Scan(&after); err != nil || before != after {
+		t.Fatal(before, after, err)
+	}
+	check(1)
+	// A conflicting receipt in another file must also invalidate the
+	// question's earlier hour. Removing the conflict restores the link.
+	put("b", `{"sessionId":"same"}
+{"type":"gemini","id":"one","timestamp":"2026-05-01T02:00:01Z","model":"example","tokens":{"input":9,"output":2}}
+`)
+	check(0)
+	put("b", `{"sessionId":"same"}`)
+	check(1)
+	put("a", journal+`{"type":"gemini","id":"one","authType":"vertex-ai"}
+`)
+	check(0)
+}

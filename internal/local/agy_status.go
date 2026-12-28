@@ -142,6 +142,11 @@ func (q *QuotaSync) finishLocked() {
 		q.pendingGoogle = nil
 		q.applyGoogleLocked(*v, true)
 	}
+	// Publish any callback before deciding whether the manual request needs a CLI.
+	if d := q.pendingAll; d != nil {
+		q.pendingAll = nil
+		q.scheduleLocked(*d)
+	}
 }
 
 func (q *QuotaSync) applyGoogleLocked(v collect.Quota, queued bool) {

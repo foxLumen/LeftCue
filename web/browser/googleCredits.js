@@ -21,6 +21,14 @@ export async function googleCredits(bill, parseGrant) {
     const ids = [...(selector?.querySelectorAll('button span') || [])].filter(
       (n) => visible(n) && /^ID:/i.test(clean(n.textContent)),
     )
+    // The copy button can put the ID directly beside its icon. Count
+    // both layouts together and track the exact text node across waits.
+    for (const control of selector?.querySelectorAll('button') || []) {
+      if (!visible(control)) continue
+      for (const n of control.childNodes) {
+        if (n.nodeType === 3 && /^ID:/i.test(clean(n.nodeValue))) ids.push(n)
+      }
+    }
     const avatars = [
       ...document.querySelectorAll(
         '[aria-label^="Google Account" i],[aria-label^="Google 帐号"],[aria-label^="Google 账号"]',
@@ -32,8 +40,10 @@ export async function googleCredits(bill, parseGrant) {
     const label = clean(avatar.getAttribute('aria-label'))
     const address = /^Google (?:Account|帐号|账号): *(?:[^@()]*\()?([^\s()]+@[^\s()]+)\)?$/i.exec(label)
     if (!address || address[1].toLowerCase() !== bill.email.toLowerCase()) return null
-    const inline = clean(id.textContent).replace(/^ID: */i, '')
-    const value = inline ? id : id.nextElementSibling
+    const direct = id.nodeType === 3
+    const inline = clean(direct ? id.nodeValue : id.textContent).replace(/^ID: */i, '')
+    if (direct && !inline) return null
+    const value = direct ? id.parentElement : inline ? id : id.nextElementSibling
     if (!value || !visible(value)) return null
     const account = (inline || clean(value.textContent)).toUpperCase()
     if (!/^[A-F0-9]{6}-[A-F0-9]{6}-[A-F0-9]{6}$/.test(account)) return null

@@ -142,11 +142,17 @@ export type ManualSources = DirectSync & {
 export type Websites = {
   available?: boolean
   enabled: string[]
-  sources: Record<string, { at: number; state: string }>
+  sources: Record<string, { at: number; state: string; sharedGoogle?: boolean }>
   nextRefresh?: Record<string, number>
 }
 
-export function walletSetup(a: Account, browser?: Websites) {
+// The server omits an empty ownership map. Once sync is present, an
+// enabled site without a matching card can only be managed as an orphan.
+export function geminiLinked(id: string, browser?: Websites, sync?: Partial<ManualSources>) {
+  return browser?.enabled.includes('gemini') && (!sync || sync.sites?.gemini === id)
+}
+
+export function walletSetup(a: Account, browser?: Websites, sync?: Partial<ManualSources>) {
   if (a.type !== 'api' || !browser) return
   const source =
     a.provider === 'Gemini'
@@ -160,7 +166,7 @@ export function walletSetup(a: Account, browser?: Websites) {
   if (
     a.wallet?.browserKey &&
     browser.available &&
-    browser.enabled.includes(source) &&
+    (source === 'gemini' ? geminiLinked(a.id, browser, sync) : browser.enabled.includes(source)) &&
     ['ok', 'skipped', 'running'].includes(browser.sources[source]?.state)
   )
     return
@@ -194,8 +200,8 @@ export function manualReadyAt(s: ClientCheck) {
   return s.failures ? s.next : s.checked ? s.checked + 30 : 0
 }
 
-// The batch endpoint never runs a manual-only reader. Refresh-all handles
-// already identified Google cards separately from discovery.
+// A manual-only reader needs a separate, explicit card target. Its
+// availability cannot make a general discovery check due.
 function clientRefreshAt(sources: ClientCheck[], manual: boolean) {
   let at = Infinity
   for (const source of sources) {
@@ -312,13 +318,15 @@ type Pending = { read?: boolean; mode?: Check['mode'] }
 export function accountScheduler<T extends Snapshot>(io: {
   read: (after?: string, signal?: AbortSignal) => Promise<T>
   apply: (value: T) => void
-  check: (body: Check) => Promise<CheckResult>
+  googleTarget?: () => string | undefined
+  check: (body: Check & { googleId?: string }) => Promise<CheckResult>
   busy: (active: boolean, manual: boolean) => void
   failed: (kind: 'read' | 'check') => void
   checked?: () => void
 }) {
   let page: Page | undefined
   let section: Check['section'] | undefined
+  let accountsWritable = false
   let visit = 0
   // Each opening on the usage page owns its reads, never the page's check deadline.
   let dialog: { writable: boolean; failures: number } | undefined
@@ -371,7 +379,6 @@ export function accountScheduler<T extends Snapshot>(io: {
       pending = { read: true }
       work.read = false
     }
-    // A manual request can spend time reading the snapshot before it posts.
     // Retire the old deadline immediately so it cannot queue a duplicate check.
     if (work.mode) cancelDeadline()
     const version = visit
@@ -390,6 +397,7 @@ export function accountScheduler<T extends Snapshot>(io: {
       clearTimeout(poll)
       const value = await io.read(after, wait?.signal)
       if (!current()) return false
+      if (page === 'accounts') accountsWritable = !value.cacheOnly
       if (reader) reader.writable = !value.cacheOnly
       io.apply(value)
       if (value.cacheOnly) {
@@ -423,7 +431,10 @@ export function accountScheduler<T extends Snapshot>(io: {
       const scope = work.mode === 'manual' ? 'both' : section
       if (!current() || !work.mode || !scope) return
       phase = 'check'
-      const result = await io.check({ page, section: scope, mode: work.mode })
+      // Send the identified card in the same explicit request. Hiding the
+      // page after dispatch must not cancel the Google portion of the click.
+      const googleId = work.mode === 'manual' ? io.googleTarget?.() : undefined
+      const result = await io.check({ page, section: scope, mode: work.mode, ...(googleId && { googleId }) })
       if (!current()) return
       io.checked?.()
       const seconds = Number.isFinite(result.next) ? Math.max(1, Math.min(900, result.next)) : 900
@@ -435,6 +446,7 @@ export function accountScheduler<T extends Snapshot>(io: {
       failures = 0
     } catch {
       if (!current()) return
+      if (page === 'accounts' && phase === 'read') accountsWritable = false
       io.failed(phase)
       // Retry a failed GET before deciding to request any source. Never
       // replay a manual action or upgrade a status poll to a manual read.
@@ -470,6 +482,7 @@ export function accountScheduler<T extends Snapshot>(io: {
       stopListening()
       pending = undefined
       const entering = next !== page
+      if (entering) accountsWritable = false
       page = next
       const open = sections.filter((key) => expanded[key])
       section = open.length === 2 ? 'both' : open[0]
@@ -487,7 +500,9 @@ export function accountScheduler<T extends Snapshot>(io: {
       }
     },
     manual() {
-      if (page === 'accounts' && !active && !held) enqueue({ read: true, mode: 'manual' })
+      // A click on a loaded page must dispatch before a visibility change
+      // can retire this visit. After a read failure, first recover the snapshot.
+      if (page === 'accounts' && !active && !held) enqueue({ read: !accountsWritable, mode: 'manual' })
     },
     async action(action: Action) {
       // A card POST has its own lifetime. Only snapshot reads share the scheduler.

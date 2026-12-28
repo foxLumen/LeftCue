@@ -53,7 +53,7 @@ func (s *Store) needsDirectory(ctx context.Context, key, stamp string, local boo
 		return false
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT dir_id FROM events
-		WHERE file=? AND dir_id<>'' AND dir_id<>? AND input+output+unsplit>0`, key, collect.Hash(""))
+		WHERE file=? AND dir_id<>'' AND dir_id<>? AND (input+output+unsplit>0 OR users>0)`, key, collect.Hash(""))
 	if err != nil {
 		return false
 	}
@@ -77,7 +77,7 @@ func (s *Store) needsDirectory(ctx context.Context, key, stamp string, local boo
 func (s *Store) rememberJournal(key, stamp string, events []collect.Event, local bool) {
 	paths := make(map[string]bool)
 	for _, e := range events {
-		if e.Dir != "" && e.Input+e.Output+e.Unsplit > 0 {
+		if e.Dir != "" && (e.Input+e.Output+e.Unsplit > 0 || e.Users > 0) {
 			paths[e.Dir] = true
 		}
 	}

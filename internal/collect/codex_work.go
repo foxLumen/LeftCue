@@ -8,12 +8,29 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	_ "modernc.org/sqlite"
 )
 
 func Codex(home string) []Source {
 	cli := codexSource(orcaCodexTurns(home))
+	cli.CallerLinks = DiscoverCallerLinks(home)
+	// An indexed launcher only selects old files to revisit. Attribution
+	// must still come from the original rollout's own session header.
+	if sessions := t3Sessions(home); len(sessions) > 0 {
+		original := cli.Resolver
+		cli.Resolver = func(path string) string {
+			key := original(path)
+			// A compressed rollover can append a second UUID to the filename.
+			for part := range strings.SplitSeq(filepath.Base(path), "_") {
+				if sessions[rolloutThread(part)] {
+					return key + ":t3-v1"
+				}
+			}
+			return key
+		}
+	}
 	work := Source{Agent: "ChatGPT Work", Parse: parseCodexWork, Incremental: resumeWork}
 	if root := sessionDir(home, ".codex"); root != "" {
 		for _, sub := range []string{"sessions", "archived_sessions"} {
@@ -27,6 +44,27 @@ func Codex(home string) []Source {
 		}
 	}
 	return []Source{cli, work}
+}
+
+func t3Sessions(home string) map[string]bool {
+	db := callerDB(sessionDir(home, ".codex"), "state_5.sqlite", "threads")
+	if db == nil {
+		return nil
+	}
+	defer db.Close()
+	rows, err := db.Query("SELECT id FROM threads WHERE originator='T3 Code'")
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	sessions := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil && callerUUID.MatchString(id) {
+			sessions[id] = true
+		}
+	}
+	return sessions
 }
 
 // Work keeps thread totals. Restrict the projection to usage metadata and read

@@ -1182,6 +1182,97 @@ test('subscription and reset card expiry share a timer only for precise dates', 
   assert.match(dayOnly, /剩余 1 天/)
   assert.doesNotMatch(dayOnly, /role="timer"|2026-07-16 00:00/)
 })
+test('a past Gemini balance does not imply a live connection', async (t) => {
+  const render = await cardRenderer(t)
+  const wallet = { source: 'gemini', at: now, balances: [], synced: true, browserKey: 'a'.repeat(64) }
+  const account = { ...blank('api'), type: 'api', provider: 'Gemini', wallet }
+  const preferences = prefs(account)
+  const browser = { available: true, running: false, enabled: ['play'], sources: {} }
+  const offline = await render({ preferences, browser })
+  assert.match(offline, /<\/time> · 未关联/)
+  assert.match(offline, /aria-label="设置余额同步 [^"]+"[^>]*>设置同步</)
+  assert.doesNotMatch(offline, /已更新/)
+  const cached = await render({ preferences, browser, cacheOnly: true })
+  assert.doesNotMatch(cached, /未关联|设置同步/)
+  assert.match(cached, /当前仅查看缓存/)
+  browser.enabled.push('gemini')
+  browser.sources.gemini = { state: 'paused', sharedGoogle: true, at: now }
+  const paused = await render({ preferences, browser })
+  assert.match(paused, /<\/time> · 已暂停/)
+  assert.match(paused, />设置同步</)
+  browser.sources.gemini.state = 'ok'
+  const active = await render({ preferences, browser })
+  assert.match(active, /<\/time> · 已更新/)
+  assert.match(active, /只刷新此账号/)
+  const other = { ...account, id: 'other', wallet: { ...wallet, browserKey: 'b'.repeat(64) } }
+  const both = await render({
+    preferences: prefs(account, other),
+    browser,
+    directSync: { sites: { gemini: other.id } },
+  })
+  assert.equal(both.match(/<\/time> · 未关联/g)?.length, 1)
+  assert.equal(both.match(/>设置同步</g)?.length, 1)
+  assert.equal(both.match(/只刷新此账号/g)?.length, 1)
+  const settings = await cardRenderer(t, 'AccountSettings')
+  const two = prefs(account, other)
+  const html = await settings({
+    preferences: two,
+    accounts: merged(two, [], now),
+    quotas: [],
+    browser,
+    sync: { sources: [], sites: { gemini: other.id } },
+    cardRefresh: new Map(),
+    busy: false,
+    checking: false,
+    setBusy() {},
+    agyNotice: '',
+    agyWait: 0,
+  })
+  assert.equal(html.match(/当前登录已关联其他 Gemini API 账号/g)?.length, 1)
+  assert.equal(html.match(/>取消关联</g)?.length, 1)
+})
+
+test('an orphaned Gemini session cannot claim a different historical balance', async (t) => {
+  const render = await cardRenderer(t)
+  const settings = await cardRenderer(t, 'AccountSettings')
+  const wallet = { source: 'gemini', at: now, balances: [], synced: true, browserKey: 'b'.repeat(64) }
+  const account = { ...blank('other'), type: 'api', provider: 'Gemini', wallet }
+  const preferences = prefs(account)
+  for (const state of ['ok', 'paused']) {
+    const browser = {
+      available: true,
+      running: false,
+      enabled: ['gemini'],
+      sources: { gemini: { state, sharedGoogle: true, at: now } },
+    }
+    const linked = await render({ preferences, browser, directSync: { sites: { gemini: account.id } } })
+    assert.match(linked, state === 'ok' ? /已更新/ : /已暂停/)
+    for (const sync of [{ sources: [], sites: { play: 'agy' } }, { sources: [] }]) {
+      const card = await render({ preferences, browser, directSync: sync })
+      assert.match(card, /<\/time> · 未关联/)
+      assert.match(card, />设置同步</)
+      assert.doesNotMatch(card, /只刷新此账号|已更新|已暂停/)
+      const html = await settings({
+        preferences,
+        accounts: merged(preferences, [], now),
+        quotas: [],
+        browser,
+        sync,
+        cardRefresh: new Map(),
+        busy: false,
+        checking: false,
+        setBusy() {},
+        agyNotice: '',
+        agyWait: 0,
+      })
+      assert.match(html, /请先清理下方「未关联账号」中的 Gemini 登录。/)
+      assert.match(html, />未关联账号<.*>取消关联</s)
+      assert.equal(html.match(/>取消关联</g)?.length, 1)
+      assert.doesNotMatch(html, /复用 Google 登录|已关联其他 Gemini API 账号/)
+    }
+  }
+})
+
 test('unconnected wallets lead to setup and verified ones refresh normally', async (t) => {
   const render = await cardRenderer(t)
   const panel = await cardRenderer(t, 'BrowserSync')
@@ -1403,4 +1494,37 @@ test('a cooldown highlights only the affected account until its actual retry dea
   )
   state.tone = 'warning'
   assert.match(await show(0), /class="refresh-warning".*稍后再试/s)
+})
+
+test('Google refresh states keep old readings separate from pending or failed updates', async (t) => {
+  const render = await cardRenderer(t)
+  const wallet = {
+    source: 'gemini',
+    at: now - 600,
+    synced: true,
+    browserKey: 'a'.repeat(64),
+    balances: [{ currency: 'USD', paid: 5 }],
+  }
+  const account = { ...blank('api'), type: 'api', provider: 'Gemini', wallet }
+  const props = {
+    preferences: prefs(account),
+    browser: { available: true, enabled: ['gemini'], sources: { gemini: { state: 'running', at: now } } },
+    directSync: { sites: { gemini: account.id } },
+    quotas: [verifiedGoogle],
+  }
+  const pending = await render({ ...props, refreshing: [account.id, verifiedGoogle.id] })
+  assert.equal(pending.match(/<\/time> · 刷新中/g)?.length, 2)
+  assert.doesNotMatch(pending, /已更新/)
+  props.browser.sources.gemini.state = 'skipped'
+  const failed = await render({ ...props, checks: { [account.id]: now } })
+  assert.match(failed, /<\/time> · 刷新失败/)
+  assert.ok(failed.includes('上次更新 ' + dateTime(wallet.at)))
+  props.browser.sources.gemini = { state: 'ok', at: wallet.at, sharedGoogle: true }
+  props.directSync.sites.play = verifiedGoogle.id
+  props.quotas = [{ ...verifiedGoogle, failed: true }]
+  assert.match(await render(props), /<\/time> · 待更新/)
+  props.browser.sources.gemini.sharedGoogle = false
+  assert.doesNotMatch(await render(props), /<\/time> · 待更新/)
+  const stale = await render({ preferences: prefs(), quotas: [{ ...verifiedGoogle, stale: true }] })
+  assert.match(stale, /<\/time> · 待更新/)
 })

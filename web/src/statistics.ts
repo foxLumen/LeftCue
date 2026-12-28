@@ -1,11 +1,20 @@
-import type { Usage, Timing, CacheUsage } from './model'
+import type { Usage, Timing, CacheUsage, EstimatedCost, TurnUsage } from './model'
 
 type Dimension = 'dir' | 'provider' | 'model' | 'agent'
 type Metric = 'total' | 'input' | 'output' | 'calls'
-type Trend = Metric | 'cacheRate' | 'ttft' | 'tps'
-type Totals = Pick<Usage, Metric> & Timing & CacheUsage
-type Pair = Totals & { x: string; y: string; value: number; mixed: boolean }
-type Detail = Omit<Usage, 'day' | 'hour'> & { day?: number; hour?: number }
+type TurnMetric = 'sessions' | 'questions'
+type Trend = Metric | TurnMetric | 'cost' | 'cacheRate' | 'ttft' | 'tps'
+type Currency = 'CNY' | 'USD'
+type Totals = Pick<Usage, Metric> &
+  Timing &
+  CacheUsage &
+  EstimatedCost &
+  TurnUsage & {
+    sessionIds?: Set<string>
+  }
+type Summary = Totals & Required<EstimatedCost> & Required<Omit<TurnUsage, 'sessionKeys'>>
+type Pair = Summary & { x: string; y: string; value: number; mixed: boolean }
+type Detail = Omit<Usage, 'day' | 'hour'> & Summary & { day?: number; hour?: number }
 const additive = {
   total: 0,
   input: 0,
@@ -20,10 +29,29 @@ const additive = {
   splitCalls: 0,
   toolInput: 0,
   calls: 0,
+  questions: 0,
+  turnsKnown: 0,
+  turnsUnknown: 0,
+  missingSession: 0,
+  costCny: 0,
+  costUsd: 0,
+  pricedCny: 0,
+  pricedUsd: 0,
+  pricedTokensCny: 0,
+  pricedTokensUsd: 0,
+  blended: 0,
+  localReference: 0,
+  reviewReference: 0,
+  composerReference: 0,
+  inferred: 0,
+  fxCny: 0,
+  fxUsd: 0,
 }
 const metrics = Object.keys(additive) as (keyof typeof additive)[]
-const empty: Totals = {
+const empty: Summary = {
   ...additive,
+  sessionIds: undefined,
+  sessionKeys: undefined,
   ttftMs: 0,
   ttftSamples: 0,
   generationMs: 0,
@@ -32,8 +60,17 @@ const empty: Totals = {
   estimatedSamples: 0,
 }
 
-function addReading(sum: Totals, row: Totals) {
+function addReading(sum: Summary, row: Totals) {
   for (const key of metrics) sum[key] += row[key] ?? (key === 'plainCalls' ? row.splitCalls || 0 : 0)
+  // Unversioned snapshots can lack both coverage fields. Their token rows
+  // have no observable turns. Never infer questions from request counts.
+  if (!row.turnsKnown && !row.turnsUnknown) sum.turnsUnknown += row.calls || 0
+  // Keep identities through every aggregation. Merging counts would double
+  // count a conversation after a model switch or across the hour boundary.
+  if (row.sessionIds || row.sessionKeys) {
+    const ids = (sum.sessionIds ??= new Set())
+    for (const key of row.sessionIds ?? row.sessionKeys!.split(',')) if (key) ids.add(key)
+  }
   if (row.ttftSamples > 0 && row.ttftMs > 0) {
     sum.ttftMs += row.ttftMs
     sum.ttftSamples += row.ttftSamples
@@ -76,9 +113,68 @@ export function inputBreakdown(row: CacheUsage & { calls: number }) {
   return { parts, residual: residual ? row.cacheInput - row.cached : null }
 }
 
+export function pricedCount(row: EstimatedCost, currency: Currency) {
+  return (currency === 'USD' ? row.pricedUsd : row.pricedCny) ?? 0
+}
+
+export function pricedTokens(row: EstimatedCost, currency: Currency) {
+  return (currency === 'USD' ? row.pricedTokensUsd : row.pricedTokensCny) ?? 0
+}
+
+// Reference estimates are already included in the priced and inferred totals.
+export function referenceCount(row: EstimatedCost) {
+  return (row.localReference ?? 0) + (row.reviewReference ?? 0) + (row.composerReference ?? 0)
+}
+
+// Filter on the display configuration first, then report the literal IDs
+// that need a price mapping. Different aliases may share a display key.
+export function pricingExceptions(rows: (Usage & { rawModel: string })[], currency: Currency) {
+  const groups = new Map<
+    string,
+    { provider: string; model: string; calls: number; tokens: number; blended: number; references?: number }
+  >()
+  for (const row of rows) {
+    const calls = row.calls - pricedCount(row, currency)
+    const references = referenceCount(row)
+    if (!calls && !row.blended && !references) continue
+    const { provider, rawModel: model } = row
+    const key = JSON.stringify([provider, model])
+    let group = groups.get(key)
+    if (!group) {
+      group = { provider, model, calls: 0, tokens: 0, blended: 0 }
+      groups.set(key, group)
+    }
+    group.calls += calls
+    if (calls) group.tokens += row.total - pricedTokens(row, currency)
+    group.blended += row.blended ?? 0
+    if (references) group.references = (group.references ?? 0) + references
+  }
+  return [...groups.values()].sort(
+    (a, b) =>
+      b.tokens - a.tokens ||
+      b.calls - a.calls ||
+      b.blended - a.blended ||
+      (b.references ?? 0) - (a.references ?? 0),
+  )
+}
+
 // Missing observations are gaps. Never average bucket averages or combine
 // untimed outputs with durations from another request.
-export function reading(row: Totals & { mixed?: boolean }, metric: Trend): number | null {
+export function reading(
+  row: Totals & { mixed?: boolean },
+  metric: Trend,
+  currency: Currency = 'CNY',
+): number | null {
+  if (metric === 'questions') return row.turnsKnown ? (row.questions ?? 0) : null
+  if (metric === 'sessions') {
+    if (!row.turnsKnown) return null
+    const n = row.sessionIds?.size ?? (row.sessionKeys ? new Set(row.sessionKeys.split(',')).size : 0)
+    return !n && row.missingSession ? null : n
+  }
+  if (metric === 'cost') {
+    if (!pricedCount(row, currency)) return null
+    return (currency === 'USD' ? row.costUsd : row.costCny) ?? 0
+  }
   if (metric === 'cacheRate') return row.cacheInput > 0 ? row.cached / row.cacheInput : null
   if (row.mixed && (metric === 'ttft' || metric === 'tps')) return null
   if (metric === 'ttft') return row.ttftSamples && row.ttftMs ? row.ttftMs / row.ttftSamples : null
@@ -89,33 +185,59 @@ export function reading(row: Totals & { mixed?: boolean }, metric: Trend): numbe
   return row[metric]
 }
 
+export function partialTurns(row: Totals, metric: TurnMetric) {
+  return reading(row, metric) != null && !!(row.turnsUnknown || (metric === 'sessions' && row.missingSession))
+}
+
+// A range average describes the selected records, not the cost of a
+// particular question. Only divide a fully observed numerator and divisor.
+export function turnAverages(row: Totals, currency: Currency) {
+  const sessions = !row.turnsUnknown && !row.missingSession && reading(row, 'sessions')
+  const questions = !row.turnsUnknown && reading(row, 'questions')
+  const cost = row.calls && pricedCount(row, currency) === row.calls ? reading(row, 'cost', currency) : null
+  return {
+    questionsPerSession: sessions && questions ? questions / sessions : null,
+    tokensPerQuestion: row.calls && questions ? row.total / questions : null,
+    costPerSession: cost != null && sessions ? cost / sessions : null,
+    costPerQuestion: cost != null && questions ? cost / questions : null,
+  }
+}
+
 // Keep the chart's original pair order and identities. Sort unrounded
 // readings across the entire ledger, with missing values last either way.
-export function orderRows<T extends Totals>(rows: T[], column: Trend, direction: 'asc' | 'desc') {
+export function orderRows<T extends Totals>(
+  rows: T[],
+  column: Trend,
+  direction: 'asc' | 'desc',
+  currency: Currency = 'CNY',
+) {
   const sign = direction === 'asc' ? 1 : -1
   return rows.slice().sort((a, b) => {
-    const x = reading(a, column),
-      y = reading(b, column)
+    const x = reading(a, column, currency),
+      y = reading(b, column, currency)
     if (x == null || y == null) return Number(x == null) - Number(y == null)
     return sign * (x - y)
   })
 }
 
 export function grouped(rows: Usage[], a: Dimension, b: Dimension, metric: Metric) {
-  const pairs = new Map<string, { pair: Pair; first: Usage }>()
+  const pairs = new Map<string, { pair: Pair; first?: Usage }>()
   for (const row of rows) {
     const x = row[a],
       y = row[b],
       id = JSON.stringify([x, y])
     let entry = pairs.get(id)
     if (!entry) {
-      entry = { pair: { x, y, value: 0, mixed: false, ...empty }, first: row }
+      entry = { pair: { x, y, value: 0, mixed: false, ...empty } }
       pairs.set(id, entry)
     }
-    const { pair, first } = entry
+    const { pair } = entry
     // Keep raw sample totals for the overall summary, but never compare
     // speeds across providers or different model configurations.
-    if (row.model !== first.model || row.provider !== first.provider) pair.mixed = true
+    if (row.calls) {
+      const first = (entry.first ??= row)
+      if (row.model !== first.model || row.provider !== first.provider) pair.mixed = true
+    }
     pair.value += row[metric]
     addReading(pair, row)
   }
@@ -223,7 +345,7 @@ export function combineSmall<T extends Slice>(items: T[], denominator: number, c
   ]
 }
 
-interface Interval extends Totals {
+interface Interval extends Summary {
   day: number
   end: number
   hour?: number
@@ -232,7 +354,14 @@ interface Interval extends Totals {
 
 // The caller supplies continuous calendar bins. Use actual day offsets, never
 // aggregate by hour of day or day of week across the selected range.
-export function accumulate(list: Interval[], rows: Usage[], first: number, last: number, metric: Trend) {
+export function accumulate(
+  list: Interval[],
+  rows: Usage[],
+  first: number,
+  last: number,
+  metric: Trend,
+  currency: Currency = 'CNY',
+) {
   const byDay = new Map<number, number>()
   const hourly = list[0]?.hour !== undefined
   list.forEach((b, i) => {
@@ -248,5 +377,5 @@ export function accumulate(list: Interval[], rows: Usage[], first: number, last:
     // A session-only total cannot be reconstructed from input and output.
     addReading(bin, row)
   }
-  for (const b of list) b.value = reading(b, metric)
+  for (const b of list) b.value = reading(b, metric, currency)
 }

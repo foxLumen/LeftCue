@@ -120,6 +120,7 @@ type QuotaSync struct {
 	wg                 sync.WaitGroup
 	browser            *browserBridge
 	pendingGoogle      *collect.Quota
+	pendingAll         *demand
 	googleRecheckUntil int64
 }
 

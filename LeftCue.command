@@ -57,7 +57,7 @@ if ! ready; then
     if [ -d "$archive" ] && [ ! -L "$archive" ]; then
       "$bin" -import-grok-archive "$archive" || echo "旧归档未完全同步，继续启动本机服务。" >&2
     fi
-    /bin/launchctl submit -l "$label" -- "$exe" -account-sync
+    /bin/launchctl submit -l "$label" -- "$exe" -account-sync -price-sync
   fi
   # On first use after a rebuild, launchd may have a PID for several
   # seconds before the executable reaches its HTTP listener.

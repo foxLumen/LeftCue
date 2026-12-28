@@ -396,12 +396,13 @@ async function creditDialog({
   email = 'demo@example.invalid',
   split,
   change,
-} = {}) {
-  const bill = {
+  buttons,
+  bill = {
     email: 'demo@example.invalid',
     ownerKey: key('gemini', '000000-ABCDEF-000000'),
     balances: [{ grant: 3 }],
-  }
+  },
+} = {}) {
   const visible = {
     isConnected: true,
     checkVisibility: () => true,
@@ -414,7 +415,8 @@ async function creditDialog({
     textContent: split ? 'ID:' : 'ID: ' + account,
     nextElementSibling: split ? value : null,
   }
-  const selector = { querySelectorAll: () => (split ? [id, value] : [id]) }
+  const spans = buttons ? buttons.flatMap((b) => b.querySelectorAll('span')) : split ? [id, value] : [id]
+  const selector = { querySelectorAll: (s) => (s === 'button' ? buttons || [] : spans) }
   const avatar = { ...visible, getAttribute: () => 'Google Account: Example (' + email + ')' }
   let clicks = 0
   const button = {
@@ -435,6 +437,7 @@ async function creditDialog({
   }
   const run = new Function('document', 'location', 'setTimeout', 'return (' + googleCredits.toString() + ')')
   const wait = (resolve) => {
+    if (typeof change === 'function') change()
     if (change === 'dialog') value.textContent = '000000-AAAAAA-000000'
     resolve()
   }
@@ -459,4 +462,43 @@ test('Google credits opens matching inline and separate IDs', async () => {
     assert.equal(clicks, 1)
     assert.equal(result.balances[0].grantUntil, '2030-01-01')
   }
+})
+
+test('AI Studio direct-text billing ID survives the credits dialog only while unique and unchanged', async () => {
+  const parent = []
+  const child = { parent, top: parent, name: 'payments-widget-containerIframe' }
+  parent.push(child)
+  parent.frames = parent
+  const id = el('button', 'ID: 000000-ABCDEF-000000', span('file_copy'))
+  Object.defineProperty(id.firstElementChild, 'textContent', { value: 'file_copy' })
+  id.isConnected = id.firstChild.isConnected = true
+  const bill = await inFrame(
+    { window: parent, payment: { user: '0', index: 0, paid: 5 } },
+    'gemini',
+    gemini,
+    google(),
+    id,
+    el('button', '$3 eligible GCP credits'),
+    Object.assign(el('iframe'), { contentWindow: child }),
+  )
+  assert.equal(bill.balances[0].paid, 5)
+  const { result, clicks } = await creditDialog({ bill, buttons: [id] })
+  assert.equal(clicks, 1)
+  assert.deepEqual(result.balances[0], {
+    currency: 'USD',
+    paid: 5,
+    grant: 3,
+    detailGrant: 3,
+    grantUntil: '2030-01-01',
+  })
+  const duplicate = el('button', 'ID: 000000-AAAAAA-000000')
+  duplicate.isConnected = duplicate.firstChild.isConnected = true
+  assert.deepEqual(await creditDialog({ bill, buttons: [duplicate] }), { result: null, clicks: 0 })
+  assert.deepEqual(await creditDialog({ bill, buttons: [id, duplicate] }), { result: null, clicks: 0 })
+  id.attrs.hidden = true
+  assert.deepEqual(await creditDialog({ bill, buttons: [id] }), { result: null, clicks: 0 })
+  id.attrs.hidden = false
+  const change = () =>
+    Object.defineProperty(id.firstChild, 'nodeValue', { value: duplicate.firstChild.nodeValue })
+  assert.deepEqual(await creditDialog({ bill, buttons: [id], change }), { result: null, clicks: 1 })
 })

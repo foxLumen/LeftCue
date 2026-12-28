@@ -389,6 +389,9 @@ func (s *Store) Handler(host string, assets fs.FS, refresh func() bool, syncer .
 	mux.HandleFunc("POST /api/connect-deepseek", live.directAction)
 	mux.HandleFunc("POST /api/disconnect-deepseek", live.directAction)
 	mux.HandleFunc("POST /api/import/subscription", live.importSubscription)
+	device := s.deviceHandler()
+	mux.HandleFunc("GET /api/device", device)
+	mux.HandleFunc("PUT /api/device", device)
 	mux.HandleFunc("GET /api/state", s.snapshot)
 	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
 		// A scan may take less than a poll interval. Wake all listeners on

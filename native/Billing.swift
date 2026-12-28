@@ -220,6 +220,7 @@ private final class Billing: NSObject, NSApplicationDelegate, NSWindowDelegate, 
     // optional Usage view. Cancellation and identity mismatches still fail.
     private var verifiedBilling: Data?
     private var attemptedWeekly = false
+    private var awaitingFirstBill = true
     private var poll: Task<Void, Never>?
 
     init(_ plan: Plan, _ site: Site) {
@@ -280,12 +281,39 @@ private final class Billing: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         config.preferences.isElementFullscreenEnabled = false
         config.mediaTypesRequiringUserActionForPlayback = .all
+        installView(config)
+        load()
+        if plan.mode == .refresh, plan.source == "gemini" {
+            // Keep the original 45-second deadline. A stalled Payments
+            // frame gets one fresh document, never another login attempt.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
+                guard let self, self.prepareGeminiRetry() else { return }
+                self.load()
+            }
+        }
+    }
+
+    private func installView(_ config: WKWebViewConfiguration) {
         let web = WKWebView(frame: NSRect(x: 0, y: 0, width: 1120, height: 780), configuration: config)
         web.navigationDelegate = self
         web.uiDelegate = self
         view = web
         if !reading && plan.source != "play" { present(web) }
-        load()
+    }
+
+    private func prepareGeminiRetry() -> Bool {
+        guard plan.mode == .refresh, plan.source == "gemini", awaitingFirstBill,
+              let web = view, matches(web.url) else { return false }
+        awaitingFirstBill = false
+        poll?.cancel()
+        web.navigationDelegate = nil
+        web.uiDelegate = nil
+        web.stopLoading()
+        paymentFrame = nil
+        // Use the same store and isolated world. Drop the old document
+        // entirely so that a delayed frame cannot supply the new amount.
+        installView(web.configuration)
+        return true
     }
 
     private func timeout(_ seconds: Int) {
@@ -486,6 +514,9 @@ private final class Billing: NSObject, NSApplicationDelegate, NSWindowDelegate, 
                     previous = nil
                     continue
                 }
+                // Once a sample is present, both confirmations and any
+                // optional expiry checks must stay on that same document.
+                awaitingFirstBill = false
                 if plan.source == "grok" {
                     if let conflict = grokConflict(plan.mode, values.first, object) { finish(conflict) }
                     // Identity comes first on Settings. Allow the weekly
@@ -689,7 +720,37 @@ private final class OfflinePlayView: WKWebView {
     override var url: URL? { URL(string: "https://play.google.com/store/account/subscriptions") }
 }
 
+private final class OfflineGeminiView: WKWebView {
+    var address = URL(string: "https://aistudio.google.com/u/1/billing")
+    override var url: URL? { address }
+}
+
 extension Billing {
+    static func checkGeminiRetry() -> Bool {
+        guard let site = Site.sites["gemini"] else { return false }
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let web = OfflineGeminiView(frame: .zero, configuration: config)
+        let step = Plan.Step(url: URL(string: "https://aistudio.google.com/billing")!,
+                             script: "null", weekly: nil, prepay: nil, credits: nil, summary: nil)
+        func make(_ mode: Plan.Mode) -> Billing {
+            let reader = Billing(Plan(source: "gemini", mode: mode, steps: [step], combine: nil), site)
+            reader.view = web
+            return reader
+        }
+        let reader = make(.refresh)
+        let observed = make(.refresh)
+        observed.awaitingFirstBill = false
+        guard !make(.connect).prepareGeminiRetry(), !observed.prepareGeminiRetry() else { return false }
+        web.address = URL(string: "https://accounts.google.com/ServiceLogin")
+        guard !reader.prepareGeminiRetry() else { return false }
+        web.address = step.url
+        guard reader.prepareGeminiRetry(), let next = reader.view, next !== web,
+              next.configuration.websiteDataStore === web.configuration.websiteDataStore else { return false }
+        reader.view = web
+        return !reader.prepareGeminiRetry()
+    }
+
     static func checkPlayReturn() -> Bool {
         guard let site = Site.sites["play"] else { return false }
         let config = WKWebViewConfiguration()
@@ -723,7 +784,7 @@ private final class BillingFixture: NSObject, NSApplicationDelegate, WKNavigatio
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 15) { output() }
-        guard Billing.checkPlayReturn(), let studio = Site.sites["gemini"], let other = Site.sites["play"],
+        guard Billing.checkGeminiRetry(), Billing.checkPlayReturn(), let studio = Site.sites["gemini"], let other = Site.sites["play"],
               studio.accepts(URL(string: "https://aistudio.google.com/u/1/billing"), login: false, mainFrame: true, expectedPath: "/billing"),
               !studio.accepts(URL(string: "https://aistudio.google.com/u/1/projects"), login: false, mainFrame: true, expectedPath: "/billing"),
               let widget = URL(string: "https://payments.google.com/payments/u/1/embedded_landing_page"),

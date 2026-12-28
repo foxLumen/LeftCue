@@ -390,7 +390,8 @@ func (s *Store) accountChecks(ctx context.Context, status *QuotaStatus, browser 
 			item := browser.Sources[site]
 			if item.State == "running" {
 				running = true
-			} else {
+			} else if site != "play" {
+				// Play verifies a renewal date, not a Google quota window.
 				checked = max(checked, item.At)
 			}
 		}

@@ -36,23 +36,32 @@ func runAgyTerminal(ctx context.Context, command, work, settings string, receive
 	cancel()
 	// Reap the child even on cancellation. A timed-out subprocess may have
 	// helpers. Its private process group cannot include any existing session.
-	wait := func(d time.Duration) bool {
+	wait := func(d time.Duration, stop <-chan struct{}) bool {
 		select {
 		case <-done:
 			return true
+		case <-stop:
+			return false
 		case <-time.After(d):
 			return false
 		}
 	}
+	// A complete status line can arrive well before the embedded server
+	// finishes shutting down. Give that session time to exit normally
+	// within the existing query budget. Never accept a forced exit.
+	graceAfterInterrupt := 3 * time.Second
+	if err == nil {
+		graceAfterInterrupt = 11 * time.Second
+	}
 	interrupted := false
-	for _, grace := range []time.Duration{1200 * time.Millisecond, 3 * time.Second} {
+	for _, grace := range []time.Duration{1200 * time.Millisecond, graceAfterInterrupt} {
 		select {
 		case <-done:
 		default:
 			n, writeErr := term.Write([]byte{3})
 			interrupted = interrupted || n == 1 && writeErr == nil
 		}
-		if wait(grace) {
+		if wait(grace, ctx.Done()) {
 			if err != nil {
 				return agyObservation{}, err
 			}
@@ -61,10 +70,13 @@ func runAgyTerminal(ctx context.Context, command, work, settings string, receive
 			}
 			return reading, nil
 		}
+		if ctx.Err() != nil {
+			break
+		}
 	}
 	pid := cmd.Process.Pid
 	_ = syscall.Kill(-pid, syscall.SIGTERM)
-	if !wait(900 * time.Millisecond) {
+	if !wait(900*time.Millisecond, nil) {
 		_ = syscall.Kill(-pid, syscall.SIGKILL)
 		<-done
 	}

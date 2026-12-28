@@ -10,6 +10,12 @@ import {
   compositionAxis,
   axisSlices,
   partialReads,
+  partialTurns,
+  turnAverages,
+  pricedCount,
+  pricedTokens,
+  pricingExceptions,
+  referenceCount,
   inputBreakdown,
 } from './statistics'
 import { modelItems, isTiming as timing, singleModel, trendMetric } from './configuration'
@@ -30,12 +36,17 @@ export function mountAnalysis(root, initialRows, today, historyStart, catalog, d
     input: '总输入',
     cacheRate: '缓存命中率',
     output: '输出',
+    sessions: '会话数',
+    questions: '提问次数',
     calls: '用量记录',
+    cost: '估算费用',
     ttft: '平均 TTFT',
     tps: '输出速度 TPS',
   }
-  const nonAdditive = (m) => timing(m) || m === 'cacheRate'
-  const shareMetric = (m) => (nonAdditive(m) ? 'total' : m)
+  const isTurn = (m) => m === 'sessions' || m === 'questions'
+  // Sessions may belong to several slices. Keep the composition additive.
+  const tokenComposition = (m) => timing(m) || isTurn(m) || m === 'cacheRate' || m === 'cost'
+  const shareMetric = (m) => (tokenComposition(m) ? 'total' : m)
   const short = { provider: 'Provider', model: '模型', agent: 'Agent', dir: '目录' }
   const icons = {
     edit: '<path d="m12.5 4.5 3 3m-13 10 4.7-1.1L17.3 6.3a2.1 2.1 0 0 0 0-3L16.7 2.7a2.1 2.1 0 0 0-3 0L3.6 12.8Z"/>',
@@ -180,10 +191,159 @@ export function mountAnalysis(root, initialRows, today, historyStart, catalog, d
       (!estimate ? '' : estimate === count ? ' · 估算' : ' · 含 ' + fmt(estimate) + ' 个估算')
     )
   }
+  const money = (value) => {
+    const symbol = state.currency === 'USD' ? '$' : '¥'
+    if (value > 0 && value < 0.0001) return '＜' + symbol + '0.0001'
+    const digits = value > 0 && value < 0.01 ? 4 : 2
+    return (
+      symbol + value.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })
+    )
+  }
+  const estimatedFX = (row) => (state.currency === 'USD' ? row.fxUsd : row.fxCny)
+  function costNote(row, compact = false) {
+    const priced = pricedCount(row, state.currency)
+    if (!priced) return row.calls ? '暂无估价' : '暂无用量'
+    const partial = priced < row.calls
+    const note = compact
+      ? partial
+        ? '部分'
+        : ''
+      : '覆盖 ' + percent(pricedTokens(row, state.currency), row.total) + ' Token'
+    const source = row.blended ? '含均价' : row.inferred ? '含近似价' : estimatedFX(row) ? '参考汇率' : ''
+    return [note, source].filter(Boolean).join(' · ')
+  }
+  function pricingInfo(row) {
+    return [
+      '按 API 或平台公开价折算，不代表实际扣款。',
+      row.localReference &&
+        'DGX ' + fmt(row.localReference) + ' 笔按阿里云百炼北京同型号公开价估算，硬件成本另算。',
+      row.reviewReference &&
+        'ChatGPT 订阅的自动审批 ' +
+          fmt(row.reviewReference) +
+          ' 笔免费且不占额度，仅按 GPT-5.4 标准价折算参考价值。',
+      row.composerReference &&
+        'Composer 2（含 Fast）' + fmt(row.composerReference) + ' 笔按历史缓存读取参考价估算。',
+      row.blended &&
+        '无法识别路由时，Cursor 订阅取 Composer 2.5 与 Grok 4.6 的均价，Grok 订阅取 Grok 4.6 与 Grok 4.7 的均价。按单笔输入长度选标准档，缓存写入按普通输入计价。',
+      row.inferred > (row.blended || 0) + referenceCount(row) && '含最新价格回推或其他近似估算。',
+      estimatedFX(row) && '缺少当日汇率，采用参考汇率。',
+    ]
+      .filter(Boolean)
+      .join('')
+  }
+  function costTip(row) {
+    const calls = pricedCount(row, state.currency)
+    const tokens = pricedTokens(row, state.currency)
+    return (
+      '<span>估算费用</span><b>' +
+      metricText(row, 'cost') +
+      '</b>' +
+      '<span>笔数覆盖</span><b>' +
+      percent(calls, row.calls) +
+      '</b><small>' +
+      fmt(calls) +
+      ' / ' +
+      fmt(row.calls) +
+      ' 笔</small>' +
+      '<span>Token 覆盖</span><b>' +
+      percent(tokens, row.total) +
+      '</b><small>' +
+      fmt(tokens) +
+      ' / ' +
+      fmt(row.total) +
+      ' Token</small>' +
+      (row.blended ? '<span>按均价估算</span><b>' + fmt(row.blended) + ' 笔</b>' : '') +
+      '<small class="ua-price-note">' +
+      esc(pricingInfo(row)) +
+      '</small>'
+    )
+  }
+  function priceDetails(row, items) {
+    ui.pricing.hidden = state.metric !== 'cost' || !row.calls
+    if (ui.pricing.hidden) return
+    const priced = pricedCount(row, state.currency)
+    const missing = row.calls - priced
+    const references = referenceCount(row)
+    ui.pricingSummary.innerHTML = [
+      '计价明细',
+      '笔数覆盖 ' + percent(priced, row.calls),
+      'Token 覆盖 ' + percent(pricedTokens(row, state.currency), row.total),
+      missing && fmt(missing) + ' 笔未计价',
+      row.blended && fmt(row.blended) + ' 笔按均价',
+      references && fmt(references) + ' 笔按参考价',
+    ]
+      .filter(Boolean)
+      .join(' · ')
+    ui.pricingInfo.textContent = pricingInfo(row)
+    const models = pricingExceptions(items, state.currency)
+    ui.pricingGrid.innerHTML = models.length
+      ? '<table aria-label="未计价、均价与参考价明细"><thead><tr><th>Provider</th><th>原始模型</th><th>未计价笔数</th><th>未计价 Token</th><th>均价笔数</th>' +
+        (references ? '<th>参考价笔数</th>' : '') +
+        '</tr></thead><tbody>' +
+        models
+          .map(
+            (m) =>
+              '<tr><td>' +
+              esc(m.provider || '未识别') +
+              '</td><td>' +
+              esc(m.model || '未识别') +
+              '</td><td>' +
+              fmt(m.calls) +
+              '</td><td>' +
+              fmt(m.tokens) +
+              '</td><td>' +
+              fmt(m.blended) +
+              '</td>' +
+              (references ? '<td>' + fmt(m.references ?? 0) + '</td>' : '') +
+              '</tr>',
+          )
+          .join('') +
+        '</tbody></table>'
+      : ''
+  }
+  function turnNote(row, metric) {
+    if (!row.turnsKnown) return '暂无提问信息'
+    if (metric === 'sessions' && row.missingSession)
+      return (row.sessionIds?.size ? '部分覆盖 · ' : '') + fmt(row.missingSession) + ' 次缺少会话标识'
+    if (row.turnsUnknown)
+      return '部分覆盖 · ' + fmt(row.turnsKnown) + '/' + fmt(row.turnsKnown + row.turnsUnknown)
+    return metric === 'sessions' ? '有提问的独立会话' : '仅统计用户发起'
+  }
+  function turnTip(row) {
+    const avg = turnAverages(row, state.currency)
+    const lines = [
+      ['会话数', metricText(row, 'sessions', true)],
+      ['提问次数', metricText(row, 'questions', true)],
+    ]
+    if (avg.questionsPerSession != null)
+      lines.push(['每会话提问', fmt(Number(avg.questionsPerSession.toFixed(2))) + ' 次'])
+    if (avg.tokensPerQuestion != null)
+      lines.push(['每次提问消耗', fmt(Number(avg.tokensPerQuestion.toFixed(2))) + ' Token'])
+    if (avg.costPerQuestion != null) lines.push(['每次提问估算费用', money(avg.costPerQuestion)])
+    if (avg.costPerSession != null) lines.push(['每会话估算费用', money(avg.costPerSession)])
+    return (
+      lines.map(([label, value]) => '<span>' + label + '</span><b>' + value + '</b>').join('') +
+      '<small>只统计用户发起的提问，跨分组的会话在合计中去重。</small>' +
+      (row.turnsUnknown
+        ? '<small>可判断提问的事件占 ' +
+          fmt(row.turnsKnown) +
+          '/' +
+          fmt(row.turnsKnown + row.turnsUnknown) +
+          '。</small>'
+        : '') +
+      (row.missingSession ? '<small>' + fmt(row.missingSession) + ' 次提问缺少会话标识。</small>' : '') +
+      (lines.length > 2 ? '<small>均值按所选范围的合计计算。</small>' : '')
+    )
+  }
   function metricText(row, m, explain = false) {
     if (m === 'cacheRate') return cacheRate(row, explain)
-    const v = reading(row, m)
+    const v = reading(row, m, state.currency)
     if (v == null) return '—'
+    if (isTurn(m)) return fmt(v) + (explain && partialTurns(row, m) ? ' · 部分' : '')
+    if (m === 'cost') {
+      const note = explain && costNote(row, true)
+      return money(v) + (note ? ' · ' + note : '')
+    }
     if (m === 'ttft') return durationLabel(v)
     if (m === 'tps')
       return (
@@ -197,7 +357,7 @@ export function mountAnalysis(root, initialRows, today, historyStart, catalog, d
       )
     return fmt(v)
   }
-  const seriesLabel = (row, m) => metricText(row, m, true) + (nonAdditive(m) ? '' : unit(m))
+  const seriesLabel = (row, m) => metricText(row, m, true) + (tokenComposition(m) ? '' : unit(m))
   const cacheRate = (row, explain = true) =>
     percent(row.cached, row.cacheInput) + (explain && partialReads(row) ? ' · 部分' : '')
   function cacheCoverage(row) {
@@ -260,6 +420,7 @@ export function mountAnalysis(root, initialRows, today, historyStart, catalog, d
       row: 'dir',
       col: 'model',
       metric: 'total',
+      currency: 'CNY',
       filters: {},
       select: {},
       trend: 'bar',
@@ -302,7 +463,8 @@ export function mountAnalysis(root, initialRows, today, historyStart, catalog, d
       s.row = old.row
       s.col = old.col
     }
-    if (Object.keys(labels).includes(old.metric)) s.metric = old.metric
+    if (old.currency === 'USD') s.currency = 'USD'
+    if (old.metric !== 'calls' && Object.keys(labels).includes(old.metric)) s.metric = old.metric
     else if (old.metric === 'cached') s.metric = 'cacheRate'
     s.select = {}
     s.filters = {}
@@ -347,6 +509,7 @@ export function mountAnalysis(root, initialRows, today, historyStart, catalog, d
         'leftcue-view',
         JSON.stringify({
           grain: state.grain,
+          currency: state.currency,
           trend: state.trend,
           shape: state.shape,
           cut: state.cut,
@@ -710,7 +873,7 @@ export function mountAnalysis(root, initialRows, today, historyStart, catalog, d
           '" aria-pressed="' +
           (state[key] === code) +
           '">' +
-          icon(code, 14) +
+          (icons[code] ? icon(code, 14) : '') +
           label +
           '</button>',
       )
@@ -899,13 +1062,15 @@ export function mountAnalysis(root, initialRows, today, historyStart, catalog, d
   function scaleMax(value) {
     if (!value) return 1
     const step = 10 ** Math.floor(Math.log10(value))
-    return [1, 1.2, 1.6, 2, 2.5, 3, 4, 5, 6, 8, 10].map((n) => Math.ceil(n * step)).find((t) => t >= value)
+    return [1, 1.2, 1.6, 2, 2.5, 3, 4, 5, 6, 8, 10]
+      .map((n) => (state.metric === 'cost' ? n * step : Math.ceil(n * step)))
+      .find((t) => t >= value)
   }
   const scaleLabel = (n) =>
     n >= 1e8 ? Number((n / 1e8).toFixed(3)) + '亿' : n >= 1e4 ? Number((n / 1e4).toFixed(3)) + '万' : fmt(n)
   function seriesFor(input, period, grain, k) {
     const list = bins(period, grain)
-    accumulate(list, input, period.first, period.last, k)
+    accumulate(list, input, period.first, period.last, k, state.currency)
     return periodBins(list, period)
   }
   let graph = null,
@@ -957,13 +1122,13 @@ export function mountAnalysis(root, initialRows, today, historyStart, catalog, d
     tip.style.left = clamp(x, 6, window.innerWidth - tip.offsetWidth - 6) + 'px'
     tip.style.top = clamp(y, 6, window.innerHeight - tip.offsetHeight - 6) + 'px'
   }
-  function wireInput(button, row) {
+  function wireTip(button, row, render = inputTip) {
     const show = () => {
       const data = row || (graph?.list.length === 1 ? graph.list[0] : null)
       if (!data) return
       hideInput()
       const tip = ui.inputTip
-      tip.innerHTML = inputTip(data)
+      tip.innerHTML = render(data)
       tip.hidden = false
       inputAnchor = button
       button.setAttribute('aria-describedby', tip.id)
@@ -982,9 +1147,11 @@ export function mountAnalysis(root, initialRows, today, historyStart, catalog, d
     button.addEventListener('blur', () => {
       if (inputAnchor === button) hideInput()
     })
-    button.onclick = (e) => {
-      e.stopPropagation()
-      show()
+    if (!button.dataset.metric) {
+      button.onclick = (e) => {
+        e.stopPropagation()
+        show()
+      }
     }
     button.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') hideInput()
@@ -1002,6 +1169,9 @@ export function mountAnalysis(root, initialRows, today, historyStart, catalog, d
   listen(ui.matrix, 'scroll', onScroll)
   listen(window, 'scroll', onScroll)
   listen(window, 'resize', hideInput)
+  function trendTip(row) {
+    return graph.k === 'cost' ? costTip(row) : isTurn(graph.k) ? turnTip(row) : inputTip(row)
+  }
   function readPoint() {
     if (inputAnchor && ui.reading.contains(inputAnchor)) hideInput()
     const { list, k, active, summary, ceiling } = graph
@@ -1010,7 +1180,11 @@ export function mountAnalysis(root, initialRows, today, historyStart, catalog, d
     ui.probe.hidden = !point
     if (!b) {
       ui.reading.innerHTML =
-        '全部时段 ' + (nonAdditive(k) ? labels[k] : '') + ' <strong>' + seriesLabel(summary, k) + '</strong>'
+        '全部时段 ' +
+        (tokenComposition(k) ? labels[k] : '') +
+        ' <strong>' +
+        seriesLabel(summary, k) +
+        '</strong>'
       return
     }
     ui.reading.innerHTML =
@@ -1029,14 +1203,13 @@ export function mountAnalysis(root, initialRows, today, historyStart, catalog, d
             labels[m] +
             ' <strong>' +
             metricText(b, m, true) +
-            (m === 'calls' ? ' 笔' : '') +
             '</strong></span>'
           )
         })
         .join('') +
-      (point ? '<span class="ua-sr">' + inputTip(point) + '</span>' : '')
+      (point ? '<span class="ua-sr">' + trendTip(point) + '</span>' : '')
     if (!point) {
-      wireInput(ui.reading.querySelector('[data-input]'), b)
+      wireTip(ui.reading.querySelector('[data-input]'), b)
       return
     }
     const [start, span] = extent()
@@ -1048,12 +1221,14 @@ export function mountAnalysis(root, initialRows, today, historyStart, catalog, d
     ui.probe.style.setProperty('--point-y', y + 'px')
     const tip = ui.pointTip
     tip.innerHTML =
-      '<span>总 Token</span><b>' +
-      fmt(point.total) +
-      '</b><span>缓存命中率</span><b>' +
-      cacheRate(point) +
-      '</b>' +
-      inputTip(point)
+      isTurn(k) || k === 'cost'
+        ? trendTip(point)
+        : '<span>总 Token</span><b>' +
+          fmt(point.total) +
+          '</b><span>缓存命中率</span><b>' +
+          cacheRate(point) +
+          '</b>' +
+          inputTip(point)
     const w = tip.offsetWidth,
       h = tip.offsetHeight
     // A narrow plot cannot fit the tip beside the point. Use the side with
@@ -1148,7 +1323,7 @@ export function mountAnalysis(root, initialRows, today, historyStart, catalog, d
             '" stroke="var(--brand)" stroke-width="1.5" fill="' +
             (chosen ? 'var(--brand)' : 'var(--paper)') +
             '"/>'
-      } else if (b.value === 0 && graph.k === 'cacheRate') {
+      } else if (b.value === 0 && (graph.k === 'cacheRate' || graph.k === 'cost' || isTurn(graph.k))) {
         marks +=
           '<path d="M' +
           f(cx - barWidth / 2) +
@@ -1246,7 +1421,7 @@ export function mountAnalysis(root, initialRows, today, historyStart, catalog, d
     countSources(periodRows, state.filters, active)
     const peak = list.reduce((max, b) => Math.max(max, b.value ?? 0), 0)
     const ratio = k === 'cacheRate'
-    const ceiling = ratio ? 1 : scaleMax(peak),
+    const ceiling = ratio ? 1 : isTurn(k) ? 2 * Math.ceil(scaleMax(peak) / 2) : scaleMax(peak),
       single = list.length === 1
     const reveal = !!active && graph?.active?.id !== active.id
     graph = { list, active, ceiling, k, summary: totals(input) }
@@ -1264,19 +1439,23 @@ export function mountAnalysis(root, initialRows, today, historyStart, catalog, d
         ? n * 100 + '%'
         : k === 'ttft'
           ? durationLabel(n)
-          : k === 'calls' && !Number.isInteger(n)
-            ? ''
+          : k === 'cost'
+            ? (state.currency === 'USD' ? '$' : '¥') + Number(n.toPrecision(5))
             : scaleLabel(n)
     ui.scale.innerHTML =
       peak || ratio
         ? [ceiling, ceiling / 2, 0].map((n) => '<span>' + axisLabel(n) + '</span>').join('')
-        : timing(k)
+        : timing(k) || reading(graph.summary, k, state.currency) == null
           ? '<span>—</span>'
           : '<span></span><span>0</span>'
-    ui.noSamples.hidden = !nonAdditive(k) || list.some((b) => b.value != null) || single
+    ui.noSamples.hidden = !tokenComposition(k) || list.some((b) => b.value != null) || single
     ui.noSamples.textContent = ratio
       ? '当前范围没有可计算缓存命中率的输入'
-      : '当前范围暂无 ' + (k === 'ttft' ? 'TTFT' : 'TPS') + ' 样本'
+      : k === 'cost'
+        ? '当前范围暂无可估算的费用'
+        : isTurn(k)
+          ? '当前范围无法统计' + labels[k]
+          : '当前范围暂无 ' + (k === 'ttft' ? 'TTFT' : 'TPS') + ' 样本'
     ui.grain.innerHTML = Object.entries(grains)
       .map(
         ([code, label]) =>
@@ -1298,11 +1477,17 @@ export function mountAnalysis(root, initialRows, today, historyStart, catalog, d
         '<span class="ua-single"><span>' +
         list[0].desc +
         ' · ' +
-        (nonAdditive(k) ? labels[k] : '所选日期合计') +
+        (tokenComposition(k) ? labels[k] : '所选日期合计') +
         '</span><strong>' +
         seriesLabel(list[0], k) +
         '</strong></span>'
-      ui.bars.setAttribute('aria-label', list[0].desc + ' ' + seriesLabel(list[0], k) + '，查看输入明细')
+      ui.bars.setAttribute(
+        'aria-label',
+        list[0].desc +
+          ' ' +
+          seriesLabel(list[0], k) +
+          (k === 'cost' ? '，查看计价覆盖率' : isTurn(k) ? '，查看统计口径和均值' : '，查看输入明细'),
+      )
       ui.dates.innerHTML = ui.times.innerHTML = ''
       state.viewport = [0, 1]
     } else {
@@ -1524,7 +1709,7 @@ export function mountAnalysis(root, initialRows, today, historyStart, catalog, d
     }
   }
   bindChart(ui.bars, false)
-  wireInput(ui.bars)
+  wireTip(ui.bars, null, trendTip)
   bindChart(ui.brush, true)
   const resize = new ResizeObserver(() => {
     if (graph?.list.length > 1 && ui.scroller.clientWidth) {
@@ -1978,8 +2163,14 @@ export function mountAnalysis(root, initialRows, today, historyStart, catalog, d
       '</div>'
     )
   }
-  const trendMetrics = () => Object.keys(labels).filter((m) => !timing(m) || singleModel(state.filters))
-  const ledgerMetrics = Object.keys(labels)
+  const trendMetrics = () =>
+    Object.keys(labels).filter((m) => m !== 'calls' && (!timing(m) || singleModel(state.filters)))
+  const ledgerMetrics = [
+    'sessions',
+    'questions',
+    'calls',
+    ...Object.keys(labels).filter((m) => !isTurn(m) && m !== 'calls'),
+  ]
   function columnHeading(field, title, sortKey) {
     if (field === 'time') {
       const choose = picker(
@@ -2027,10 +2218,15 @@ export function mountAnalysis(root, initialRows, today, historyStart, catalog, d
           .filter((r) => !partial || match(r, state.select))
       : detailRows(scope, subtotal)
     const rows = sortKey
-      ? orderRows(entries, sortKey, state.direction)
+      ? orderRows(entries, sortKey, state.direction, state.currency)
       : entries
           .slice()
-          .sort((x, y) => y.day - x.day || y.hour - x.hour || (reading(y, k) ?? -1) - (reading(x, k) ?? -1))
+          .sort(
+            (x, y) =>
+              y.day - x.day ||
+              y.hour - x.hour ||
+              (reading(y, k, state.currency) ?? -1) - (reading(x, k, state.currency) ?? -1),
+          )
     const columns = all ? [a, b] : ['time', ...fields]
     const titles = { ...dims, time: '时间（时）', ...labels }
     const sub = partial
@@ -2062,12 +2258,28 @@ export function mountAnalysis(root, initialRows, today, historyStart, catalog, d
       (selected ? '<div class="ua-modes" role="group" aria-label="表格范围">' + views + '</div>' : '')
     state.page = Math.min(Math.max(1, state.page), Math.ceil(rows.length / size))
     const start = (state.page - 1) * size
-    const inputs = []
-    const numeric = (r) =>
-      ledgerMetrics
+    const visibleRows = []
+    const numeric = (r) => {
+      const index = visibleRows.push(r) - 1
+      return ledgerMetrics
         .map((m) => {
+          if (isTurn(m)) {
+            const notice = partialTurns(r, m) ? '<small>部分覆盖</small>' : ''
+            return (
+              '<td><button type="button" data-turn="' +
+              index +
+              '" aria-label="' +
+              labels[m] +
+              ' ' +
+              metricText(r, m, true) +
+              '，查看统计口径和均值">' +
+              metricText(r, m) +
+              '</button>' +
+              notice +
+              '</td>'
+            )
+          }
           if (m === 'input') {
-            inputs.push(r)
             return (
               '<td><button type="button" data-input aria-label="总输入 ' +
               fmt(r.input) +
@@ -2077,10 +2289,25 @@ export function mountAnalysis(root, initialRows, today, historyStart, catalog, d
             )
           }
           if (m === 'cacheRate') return '<td title="' + cacheCoverage(r) + '">' + cacheRate(r) + '</td>'
+          if (m === 'cost') {
+            const notice = costNote(r, true)
+            return (
+              '<td><button type="button" data-cost="' +
+              index +
+              '" aria-label="估算费用 ' +
+              metricText(r, m) +
+              '，查看计价覆盖率">' +
+              metricText(r, m) +
+              '</button>' +
+              (notice ? '<small>' + notice + '</small>' : '') +
+              '</td>'
+            )
+          }
           const note = timing(m) && reading(r, m) != null ? '<small>' + sampleNote(r, m) + '</small>' : ''
           return '<td>' + metricText(r, m) + note + '</td>'
         })
         .join('')
+    }
     const periodStart = graph.active?.day ?? state.period.first
     const periodEnd = graph.active?.end ?? state.period.last
     const span =
@@ -2128,6 +2355,7 @@ export function mountAnalysis(root, initialRows, today, historyStart, catalog, d
         return '<tr>' + columns.map((field) => context(r, field)).join('') + numeric(r) + '</tr>'
       })
       .join('')
+    const firstCall = scope.find((r) => r.calls)
     const total =
       rows.length > 1
         ? '<tfoot><tr><th scope="row" colspan="' +
@@ -2136,8 +2364,10 @@ export function mountAnalysis(root, initialRows, today, historyStart, catalog, d
           (partial ? '所选合计' : all ? '筛选合计' : '组合合计') +
           '</th>' +
           numeric({
-            ...totals(scope),
-            mixed: scope.some((r) => r.model !== scope[0].model || r.provider !== scope[0].provider),
+            ...(scope === items ? graph.active || graph.summary : totals(scope)),
+            mixed: scope.some(
+              (r) => r.calls && (r.model !== firstCall.model || r.provider !== firstCall.provider),
+            ),
           }) +
           '</tr></tfoot>'
         : ''
@@ -2153,7 +2383,13 @@ export function mountAnalysis(root, initialRows, today, historyStart, catalog, d
       '</tbody>' +
       total +
       '</table>'
-    ui.matrix.querySelectorAll('[data-input]').forEach((button, i) => wireInput(button, inputs[i]))
+    ui.matrix.querySelectorAll('[data-input]').forEach((button, i) => wireTip(button, visibleRows[i]))
+    ui.matrix
+      .querySelectorAll('[data-turn]')
+      .forEach((button) => wireTip(button, visibleRows[button.dataset.turn], turnTip))
+    ui.matrix
+      .querySelectorAll('[data-cost]')
+      .forEach((button) => wireTip(button, visibleRows[button.dataset.cost], costTip))
     ui.pager.innerHTML = pager(state.page, rows.length, size)
   }
   let pairsNow = []
@@ -2163,7 +2399,7 @@ export function mountAnalysis(root, initialRows, today, historyStart, catalog, d
     pairsNow = pairs
     ui.axes.innerHTML =
       '<h3>' +
-      (nonAdditive(state.metric) ? '总 Token 构成' : '用量构成') +
+      (tokenComposition(state.metric) ? '总 Token 构成' : '用量构成') +
       '</h3>' +
       picker('row', '第一维度', Object.entries(dims), a) +
       '<button type="button" data-action="swap" class="ua-swap" aria-label="交换两个维度">' +
@@ -2233,14 +2469,17 @@ export function mountAnalysis(root, initialRows, today, historyStart, catalog, d
       (Object.keys(filters).length
         ? '<button type="button" data-action="clear" class="ua-clear">清除筛选</button>'
         : '')
-    const values = totals(items)
+    ui.currency.innerHTML = switches('currency', { CNY: '人民币', USD: '美元' })
+    const values = graph.active || graph.summary
     const unknown = sum(items, 'unsplit')
     const notes = {
       total: unknown ? '含未拆分 ' + fmt(unknown) : '输入 + 输出',
       input: '占总量 ' + percent(values.input, values.total),
       cacheRate: cacheCoverage(values),
       output: '占总量 ' + percent(values.output, values.total),
-      calls: '去重后的记录数',
+      sessions: turnNote(values, 'sessions'),
+      questions: turnNote(values, 'questions'),
+      cost: costNote(values),
       ttft: sampleNote(values, 'ttft'),
       tps: sampleNote(values, 'tps'),
     }
@@ -2261,6 +2500,11 @@ export function mountAnalysis(root, initialRows, today, historyStart, catalog, d
           '</small></button>',
       )
       .join('')
+    ui.kpis
+      .querySelectorAll('[data-metric="sessions"], [data-metric="questions"]')
+      .forEach((button) => wireTip(button, values, turnTip))
+    wireTip(ui.kpis.querySelector('[data-metric="cost"]'), values, costTip)
+    priceDetails(values, items)
     compare(items, shareMetric(k))
     ui.foot.innerHTML =
       (unknown ? '<span>未拆分用量只计入总量，只有合计的 Work 会话按最后更新时间计一笔。</span>' : '') +
@@ -2271,6 +2515,7 @@ export function mountAnalysis(root, initialRows, today, historyStart, catalog, d
     const signature = [
       'field',
       'metric',
+      'currency',
       'action',
       'grain',
       'slot',
@@ -2303,7 +2548,7 @@ export function mountAnalysis(root, initialRows, today, historyStart, catalog, d
     state.expanded = {}
   }
   function locate() {
-    const n = orderRows(pairsNow, state.sort || state.metric, state.direction).findIndex(
+    const n = orderRows(pairsNow, state.sort || state.metric, state.direction, state.currency).findIndex(
       (r) => r.x === state.select[state.row] && r.y === state.select[state.col],
     )
     state.page = Math.max(1, 1 + Math.floor(n / state.size))
@@ -2403,6 +2648,10 @@ export function mountAnalysis(root, initialRows, today, historyStart, catalog, d
       update(btn)
       ui.matrix.scrollLeft = left
       return
+    } else if (attrs.currency) {
+      if (state.currency === attrs.currency) return
+      state.currency = attrs.currency
+      if ((state.sort || state.metric) === 'cost') state.page = 1
     } else if (attrs.metric) {
       state.metric = attrs.metric
       resetPage()

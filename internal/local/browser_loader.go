@@ -2,6 +2,7 @@ package local
 
 import (
 	"context"
+	"errors"
 	"mime"
 	"net/http"
 	"slices"
@@ -14,6 +15,7 @@ var browserSites = []string{"grok", "play", "chatgpt", "gemini", "deepseek", "bi
 type browserJob struct {
 	source, mode string
 	viaPlay      string
+	google       googleTarget
 	previous     browserStatus
 	interval     int64
 	manual       bool
@@ -203,17 +205,17 @@ func (b *browserBridge) configure(w http.ResponseWriter, r *http.Request) {
 	ctx, now := r.Context(), b.live.now().Unix()
 	switch action {
 	case "reuse-google":
-		_, digest := b.googleCard(ctx, id, "")
-		if digest == "" || len(b.queue) > 0 || b.links[source].synced != 0 || b.sources[source].State == "confirm" || b.sources[source].State == "clear_failed" || now < b.nextRefresh(source) {
+		card, digest, err := b.googleCard(ctx, id, "")
+		if err != nil || len(b.queue) > 0 || b.links[source].synced != 0 || b.sources[source].State == "confirm" || b.sources[source].State == "clear_failed" || now < b.nextRefresh(source) {
 			http.Error(w, "请核对 Google 登录和结算账号", http.StatusConflict)
 			return
 		}
-		b.enqueueJob(browserJob{source: source, mode: "connect", manual: true, viaPlay: digest}, now)
+		b.enqueueJob(browserJob{source: source, mode: "connect", manual: true, viaPlay: digest, google: card.googleTarget()}, now)
 	case "bind":
 		p := b.sources[source]
 		item := p.pending
 		if p.viaPlay != "" {
-			if _, digest := b.googleCard(ctx, id, p.viaPlay); digest == "" {
+			if _, _, err := b.googleCard(ctx, id, p.viaPlay); err != nil {
 				http.Error(w, "Google 账号已变化", http.StatusConflict)
 				return
 			}
@@ -379,11 +381,22 @@ func (b *browserBridge) run() {
 		}
 		mode := job.mode
 		if job.viaPlay != "" {
-			if _, digest := b.googleCard(b.live.ctx, "", job.viaPlay); digest == "" || job.source != "gemini" {
-				_ = b.save(b.live.ctx, job.source, browserStatus{At: b.live.now().Unix(), State: "paused"})
+			card, _, err := b.googleCard(b.live.ctx, "", job.viaPlay)
+			target := card.googleTarget()
+			if err != nil || job.source != "gemini" || job.mode == "connect" && target != job.google {
+				if job.mode == "refresh" && job.source == "gemini" && !errors.Is(err, errSubscriptionMismatch) {
+					// No visit took place. Keep this wallet due for the next check.
+					b.sources[job.source] = job.previous
+				} else {
+					_ = b.save(b.live.ctx, job.source, browserStatus{At: b.live.now().Unix(), State: "paused"})
+				}
 				b.queue = b.queue[1:]
 				continue
 			}
+			// Check the live result against the preflight identity even if
+			// local verification becomes unavailable during the site read.
+			job.google = target
+			b.queue[0] = job
 			mode = "refresh-play"
 		}
 		// A preceding login can occupy the worker for several minutes.

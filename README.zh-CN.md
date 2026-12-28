@@ -2,7 +2,7 @@
 
 [English](README.md) · **简体中文**
 
-LeftCue 是一款面向多 Coding Agent 用户的**单机、只读、单文件**用量分析与账号资源看板。
+LeftCue 是一款面向多 Coding Agent 用户的**本地只读**用量分析与账号资源看板。
 
 不开代理、不劫持流量、不改现有 Agent 配置，也不依赖 Electron 桌面壳或云端服务。LeftCue 坚持**精简、独立、专注**的路线，只做好两件事：本机深度用量复盘，以及统一账号额度与余额管理。
 
@@ -41,11 +41,11 @@ LeftCue 是一款面向多 Coding Agent 用户的**单机、只读、单文件**
 | 来源 | 支持方式 |
 | --- | --- |
 | **Codex / ChatGPT Work** | 读取当前及归档 JSONL / Zstandard 会话日志，支持逐笔用量、缓存与计时 |
-| **Antigravity / Antigravity CLI** | 从已落盘步骤元数据提取，按本机方式归入 Google 订阅 |
+| **Antigravity / Antigravity CLI** | 桌面端和 CLI 合并为 Antigravity，保留原始来源，按本机方式归入 Google 订阅 |
 | **Pi** | 读取多个本机配置目录会话，自动区分订阅与 API 计费来源 |
 | **Cursor / Grok Build / Grok Bot** | 自动去重 Pi 桥接记录，并支持手动导入官网逐笔 Grok / Cursor 用量 CSV |
 | **DeepSeek Harness** | 读取普通及压缩会话日志，按记录区分订阅与 API |
-| **Gemini CLI** | 优先读取消息与会话计费标记，支持登记已核实的 API 记录 |
+| **Gemini CLI** | 计入 Gemini，优先读取消息与会话计费标记，支持登记已核实的 API 记录 |
 | **Grok API** | 读取 Pi 日志及可选的本机 Responses 用量 JSONL 回执 |
 
 ### 账号额度与 API 余额（可选、按需刷新）
@@ -54,6 +54,23 @@ LeftCue 是一款面向多 Coding Agent 用户的**单机、只读、单文件**
 - **API 余额**：DeepSeek（直连余额接口，区分 CNY / USD）、智谱开放平台（直连账户报表）、Gemini API（支持手填账单数据或复用 Google 账单会话）。
 
 ## 快速开始
+
+### Docker Web 版（推荐）
+
+在 macOS 或 Linux 上安装 Docker Desktop，或使用 Docker Engine 28+ 和 Compose v2。进入 [master 源码](https://github.com/foxLumen/LeftCue/tree/master)根目录。v0.1.0 压缩包尚未包含 Docker 启动脚本。
+
+容器默认只读挂载已有的[会话目录](guide.zh-CN.md#docker)，能读取其中的全部文件，包括对话。请先在本机运行 `./leftcue-docker config` 检查挂载，分享输出前遮盖宿主机路径和设备名。只需导入账单时，先运行 `export LEFTCUE_IMPORT_ONLY=1` 跳过挂载。
+
+```sh
+docker build -t leftcue:local .
+LEFTCUE_IMAGE=leftcue:local ./leftcue-docker up -d --pull never
+```
+
+打开 [LeftCue](http://127.0.0.1:18426/)。执行 `./leftcue-docker down` 停止并保留数据卷。待发行版提供公开镜像 `ghcr.io/foxlumen/leftcue:latest` 后，Linux AMD64 和 ARM64 环境可直接运行 `./leftcue-docker`。
+
+### 原生部署（可选）
+
+需要 macOS 钥匙串、桌面客户端登录和官网账号同步时选择原生方式。
 
 在 macOS 14 及以上环境，准备 Go 1.25+、Node.js 22.12+（含 npm）与 Xcode Command Line Tools：
 
@@ -73,12 +90,13 @@ make build
 ```
 
 - 直接运行 `./bin/leftcue` 默认仅扫描本机用量文件，不发起对外账号或余额请求；传入 `-account-sync`（`LeftCue.command` 会默认开启）后，才会按需或后台向已配置/已连接的服务商查询订阅额度与 API 余额。
+- 启动器另启用 `-price-sync`，每日更新公开模型价格和欧洲央行汇率。请求不发送用量、凭据或模型选择。详见[数据与隐私](PRIVACY.md)。
 - 支持 `-data-dir <目录>` 指定独立数据目录，`-no-scan` 仅查看本地缓存。
 - 前端资源已内嵌进单个二进制文件，日常运行无需 Node.js。
 
 ## 隐私与本机边界
 
-LeftCue 入站仅监听回环地址 `127.0.0.1`，不加载外部字体、CDN 或统计脚本；直接运行 `./bin/leftcue` 为纯本机扫描，`LeftCue.command` 会启用 `-account-sync` 以只读查询对应服务商的额度与余额。SQLite 不保存会话正文、提示词与完整 API 密钥；邮箱与平台账号 ID（以及自动快照的显示名）采用本地 AES-256-GCM 加密，手填 API 密钥仅存入 macOS 本机钥匙串，手填别名/标签与归档的 Grok CSV 原件以明文保存在本机。详见 [PRIVACY.md](PRIVACY.md)。
+原生服务和默认 Compose 仅向本机提供访问，地址为 `127.0.0.1`，不加载外部字体、CDN 或统计脚本；直接运行 `./bin/leftcue` 为纯本机扫描，`LeftCue.command` 会启用 `-account-sync` 以只读查询对应服务商的额度与余额。启动器和 Docker 默认每天联网查询公开价表与汇率。SQLite 不保存会话正文、提示词与完整 API 密钥；邮箱与平台账号 ID（以及自动快照的显示名）采用本地 AES-256-GCM 加密，手填 API 密钥仅存入 macOS 本机钥匙串，手填别名/标签与归档的 Grok CSV 原件以明文保存在本机。详见 [PRIVACY.md](PRIVACY.md)。
 
 ## 开发与测试
 

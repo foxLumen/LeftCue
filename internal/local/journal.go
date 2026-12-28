@@ -242,7 +242,7 @@ func (r journalRead) diff(events []collect.Event) (changed []collect.Event, remo
 		mutable[id] = ""
 	}
 	for _, e := range events {
-		if e.Dir != "" && e.Input+e.Output+e.Unsplit > 0 {
+		if e.Dir != "" && (e.Input+e.Output+e.Unsplit > 0 || e.Users > 0) {
 			r.next.Paths[e.Dir] = true
 		}
 		prior, existed := r.before[e.ID]

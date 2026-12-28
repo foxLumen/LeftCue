@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-LeftCue is a **local-only, read-only, single-binary dashboard** for multi-agent developers to analyze coding-agent usage and manage AI subscription quotas and API balances in one place.
+LeftCue is a **local, read-only dashboard** for multi-agent developers to analyze coding-agent usage and manage AI subscription quotas and API balances in one place.
 
 No proxy, no traffic interception, no agent config rewrites, no Electron shell, and no cloud backend. LeftCue stays **lean, independent, and focused** on two things: deep local usage analysis and unified account resource visibility.
 
@@ -41,11 +41,11 @@ Most coding-agent trackers either watch a single tool from the CLI, require rout
 | Source | What LeftCue reads |
 | --- | --- |
 | **Codex / ChatGPT Work** | Current and archived JSONL / Zstandard session logs, per-turn counts, cache metrics, and timing |
-| **Antigravity / Antigravity CLI** | Persisted step metadata attributed to Google subscription |
+| **Antigravity / Antigravity CLI** | Desktop and CLI usage count toward Antigravity under Google subscription. The original source is retained. |
 | **Pi** | Multi-profile local sessions across subscription and API providers |
 | **Cursor / Grok Build / Grok Bot** | Deduplicated Pi-bridged records plus optional user-imported Grok/Cursor usage CSVs |
 | **DeepSeek Harness** | Standard and compressed session logs distinguishing subscription and API routes |
-| **Gemini CLI** | Message/session billing markers and explicitly verified API records |
+| **Gemini CLI** | Listed as Gemini. Billing follows message and session markers or explicitly verified API records. |
 | **Grok API** | Pi logs and optional local Responses usage JSONL receipts |
 
 ### Account quotas & API balances (optional, on-demand)
@@ -54,6 +54,23 @@ Most coding-agent trackers either watch a single tool from the CLI, require rout
 - **API balances**: DeepSeek (direct API balance check, CNY/USD), BigModel / Zhipu (direct account report), and Gemini API (manual billing snapshots or optional linked billing sync).
 
 ## Quick start
+
+### Docker Web app (recommended)
+
+On macOS or Linux, install Docker Desktop or Docker Engine 28+ with Compose v2. Open the root of the [master source tree](https://github.com/foxLumen/LeftCue/tree/master). The v0.1.0 archive predates the Docker launcher.
+
+By default the container can read entire [journal folders](guide.md#docker), including conversations. Review the mounts locally with `./leftcue-docker config`. Redact host paths and the device name before sharing its output. To skip these mounts, run `export LEFTCUE_IMPORT_ONLY=1` before starting.
+
+```sh
+docker build -t leftcue:local .
+LEFTCUE_IMAGE=leftcue:local ./leftcue-docker up -d --pull never
+```
+
+Open [LeftCue](http://127.0.0.1:18426/). Stop with `./leftcue-docker down` to keep the data volume. For a release with a public `ghcr.io/foxlumen/leftcue:latest` image, run `./leftcue-docker` directly on Linux AMD64 or ARM64.
+
+### Native deployment (optional)
+
+Use the native Mac build for Keychain, desktop sign-in and website account sync.
 
 Build on macOS 14 or later with Go 1.25+, Node.js 22.12+ (with npm), and Xcode Command Line Tools.
 
@@ -73,12 +90,13 @@ To run as a background service for the current macOS login session (no login ite
 ```
 
 - Foreground `./bin/leftcue` scans local usage files only and makes no outbound account or balance requests. Passing `-account-sync` (which `LeftCue.command` enables automatically) allows on-demand and background read-only quota or API balance checks for configured/connected providers.
+- The launcher also enables `-price-sync` for daily public model rates and ECB reference rates. No usage data, credentials or model selection are sent. See [Privacy](PRIVACY.md).
 - Pass `-data-dir <path>` to use an isolated data directory, or `-no-scan` to view cached data only.
 - The frontend is embedded into `./bin/leftcue`; Node.js is only required at build time.
 
 ## Privacy & local boundary
 
-LeftCue binds inbound HTTP access to `127.0.0.1` and loads zero external fonts, CDNs, or analytics. Direct `./bin/leftcue` runs offline against local files, whereas `LeftCue.command` enables `-account-sync` for read-only provider quota and API balance queries. SQLite never stores conversation text, prompts, or full API keys. Emails and platform account IDs (plus detected display names) are encrypted locally with AES-256-GCM, manually saved API keys live in the macOS Keychain, and manual aliases/tags and archived Grok CSVs stay plaintext on disk. See [PRIVACY.md](PRIVACY.md) for full details.
+Native LeftCue and the included Compose configuration limit host access to `127.0.0.1` and load no external fonts, CDNs, or analytics. Direct `./bin/leftcue` runs offline against local files, whereas `LeftCue.command` enables `-account-sync` for read-only provider quota and API balance queries. Both the launcher and Docker enable daily requests for public prices and exchange rates by default. SQLite never stores conversation text, prompts, or full API keys. Emails and platform account IDs (plus detected display names) are encrypted locally with AES-256-GCM, manually saved API keys live in the macOS Keychain, and manual aliases/tags and archived Grok CSVs stay plaintext on disk. See [PRIVACY.md](PRIVACY.md) for full details.
 
 ## Development
 

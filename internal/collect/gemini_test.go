@@ -36,6 +36,11 @@ func TestGeminiRewritesAndContext(t *testing.T) {
 {"type":"gemini","id":"m2","timestamp":"2026-05-01T00:00:04Z","model":"example","authType":"gemini-api-key","content":"answer","tokens":{"total":15}}
 `, sha256.Sum256([]byte("/example")))
 	got := parseJournal(t, src, path, strings.NewReader(records))
+	for _, e := range got {
+		if e.Agent != "Gemini" || e.SourceAgent != "Gemini CLI" {
+			t.Fatalf("unexpected agent: %+v", e)
+		}
+	}
 	if len(got) != 3 || got[0].Users != 1 || got[0].Model != "example" || got[0].Dir != "/example" || got[0].Provider != "未识别" {
 		t.Fatalf("bad project, provider or users %+v", got)
 	}
@@ -49,6 +54,44 @@ func TestGeminiRewritesAndContext(t *testing.T) {
 	}
 	if geminiProject(path, strings.Repeat("0", 64)) != "" {
 		t.Fatal("mismatched project hash accepted")
+	}
+}
+
+func TestGeminiResumesLegacyAgent(t *testing.T) {
+	src := Gemini(t.TempDir())[0]
+	if src.Agent != "Gemini CLI" {
+		t.Fatalf("file source changed: %q", src.Agent)
+	}
+	base := Event{Agent: "Gemini CLI", Provider: "未识别", Session: Hash("gemini", "s")}
+	prompt := base
+	prompt.ID, prompt.Users, prompt.At = Hash("gemini", "user", "q"), 1, 1
+	var c Checkpoint
+	if err := c.save(geminiState{Base: base, Billing: map[string]geminiEvidence{}, Events: []Event{prompt}}); err != nil {
+		t.Fatal(err)
+	}
+	const reply = `{"type":"gemini","id":"a","timestamp":"1970-01-01T00:00:02Z","model":"m","tokens":{"total":12}}`
+	var got []Event
+	if err := src.Incremental("sample", strings.NewReader(reply), &c, func(e Event) { got = append(got, e) }, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].ID != prompt.ID || got[0].Users != 1 || got[0].GeminiReceipt != got[1].ID ||
+		got[1].ID != Hash("gemini", "gemini", "a") || got[1].Unsplit != 12 {
+		t.Fatalf("lost prompt or linked receipt: %+v", got)
+	}
+	for _, e := range got {
+		if e.Agent != "Gemini" || e.SourceAgent != "Gemini CLI" || e.Provider != "未识别" ||
+			e.Session != base.Session || e.Model != "m" {
+			t.Fatalf("unexpected attribution: %+v", e)
+		}
+	}
+	var saved geminiState
+	if err := c.restore(&saved); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range append(saved.Events, saved.Base) {
+		if e.Agent != "Gemini" || e.SourceAgent != "Gemini CLI" {
+			t.Fatalf("saved legacy agent: %+v", e)
+		}
 	}
 }
 

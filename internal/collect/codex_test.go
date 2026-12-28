@@ -73,11 +73,14 @@ func TestCodexNativeAndQuota(t *testing.T) {
 		`event_msg {"type":"task_complete","turn_id":"turn"}`,
 		`event_msg {"type":"token_count"`,
 	)
-	if len(events) != 2 {
-		t.Fatalf("want 2 response records, got %+v", events)
+	if len(events) != 3 || events[0].ID != Hash("codex-prompt", "turn") || events[0].Users != 1 ||
+		events[0].Session != Hash("codex", "sample") || events[0].Provider != "ChatGPT 订阅" || events[0].Model != "basic" ||
+		events[0].Input+events[0].Output != 0 {
+		t.Fatalf("want one prompt and 2 response records, got %+v", events)
 	}
+	events = events[1:]
 	e := events[0]
-	if e.Session != Hash("codex", "sample") || e.Provider != "ChatGPT 订阅" || e.Effort != "high" || e.Fast == nil || !*e.Fast || e.Model != "basic" || e.Dir != "/example/sub" || e.Users != 1 || e.Input != 100 || e.Cached != 70 || e.Output != 20 {
+	if e.Session != Hash("codex", "sample") || e.Provider != "ChatGPT 订阅" || e.Effort != "high" || e.Fast == nil || !*e.Fast || e.Model != "basic" || e.Dir != "/example/sub" || e.Users != 0 || e.Input != 100 || e.Cached != 70 || e.Output != 20 {
 		t.Errorf("first event %+v", e)
 	}
 	if e := events[1]; e.Replies != 1 || e.Model != "compact-model" || e.Input != 40 || e.Output != 6 {
@@ -478,5 +481,126 @@ func TestCodexTimingConflictingTotal(t *testing.T) {
 			got[0].TTFTms != 150 || got[0].GenerationMS != 0 || got[0].Estimated {
 			t.Fatal(got)
 		}
+	}
+}
+
+func TestCodexServiceTierPricing(t *testing.T) {
+	for _, tier := range []string{"flex", "batch", "ultrafast", "future"} {
+		events, _ := codexSample(t,
+			`session_meta {"id":"main","model_provider":"openai-api","service_tier":"priority"}`,
+			`turn_context {"turn_id":"a","service_tier":"`+tier+`","fast":false}`,
+			`token_usage_record {"turn_id":"a","usage":{"input_tokens":1}}`,
+			`token_usage_record {"turn_id":"a","service_tier":"standard","usage":{"input_tokens":2}}`,
+			`token_usage_record {"turn_id":"a","usage":{"input_tokens":3}}`,
+			`event_msg {"type":"thread_settings_applied","thread_settings":{"service_tier":"priority"}}`,
+			`token_usage_record {"turn_id":"b","usage":{"input_tokens":4}}`,
+			`token_usage_record {"turn_id":"b","service_tier":"`+tier+`","usage":{"input_tokens":5}}`,
+			`turn_context {"turn_id":"c","service_tier":"auto"}`,
+			`event_msg {"type":"token_count","info":{"last_token_usage":{"input_tokens":6}}}`,
+		)
+		if len(events) != 6 {
+			t.Fatalf("%s events %+v", tier, events)
+		}
+		for i, e := range events {
+			if e.UnpricedTier != (i == 0 || i == 2 || i == 4) || (e.Fast != nil && *e.Fast) != (i == 3) {
+				t.Fatalf("%s event %d: %+v", tier, i, e)
+			}
+		}
+	}
+}
+
+func TestCodexUserTurnKinds(t *testing.T) {
+	for _, tc := range []struct {
+		source, trigger string
+		want            int64
+	}{
+		{`"source":{"subagent":{"thread_spawn":{}}}`, "composer", 0},
+		{`"thread_source":"automation"`, "composer", 0},
+		{`"source":"vscode"`, "automation", 0},
+		{`"source":"vscode"`, "composer", 1},
+	} {
+		e, _ := codexSample(t,
+			`session_meta {"id":"s",`+tc.source+`}`,
+			`event_msg {"type":"task_started","turn_id":"t","turn_attribution":{"turn_trigger":"`+tc.trigger+`"}}`,
+			`event_msg {"type":"user_message"}`,
+			`token_usage_record {"turn_id":"t","response_id":"r","usage":{"input_tokens":1}}`,
+			`token_usage_record {"turn_id":"t","response_id":"s","usage":{"input_tokens":2}}`,
+		)
+		if tc.want == 1 {
+			if len(e) != 3 || e[0].Users != 1 || e[0].Input != 0 {
+				t.Fatal(tc, e)
+			}
+			e = e[1:]
+		}
+		if len(e) != 2 || e[0].Users != 0 || e[1].Users != 0 || e[0].Input+e[1].Input != 3 {
+			t.Fatal(tc, e)
+		}
+	}
+}
+
+func TestCodexQuestionBeforeMeter(t *testing.T) {
+	const header = `{"type":"session_meta","payload":{"id":"session","model_provider":"openai-api"}}
+{"timestamp":"2026-06-01T00:59:59Z","type":"event_msg","payload":{"type":"task_started","turn_id":"t","turn_attribution":{"turn_trigger":"composer"}}}
+`
+	const meter = `{"timestamp":"2026-06-01T02:00:00Z","type":"token_usage_record","payload":{"turn_id":"t","response_id":"answer","model":"a","usage":{"input_tokens":12}}}
+`
+	parse := func(body string) []Event {
+		var got []Event
+		if err := parseCodex("example.jsonl", strings.NewReader(body), func(e Event) { got = append(got, e) }, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	pending, complete := parse(header), parse(header+meter)
+	if len(pending) != 1 || len(complete) != 2 || pending[0].ID != complete[0].ID || pending[0].At != complete[0].At ||
+		complete[0].Users != 1 || complete[0].Input != 0 || complete[0].Model != "a" || complete[0].Provider != "OpenAI API" ||
+		complete[1].Input != 12 || complete[1].Users != 0 {
+		t.Fatal(pending, complete)
+	}
+}
+
+func TestCodexForkIgnoresParentPrompt(t *testing.T) {
+	got, _ := codexSample(t,
+		`session_meta {"id":"child","forked_from_id":"parent"}`,
+		`event_msg {"type":"task_started","turn_id":"old","turn_attribution":{"turn_trigger":"composer"}}`,
+		`token_usage_record {"thread_id":"parent","turn_id":"old","response_id":"historical","usage":{"input_tokens":4}}`,
+		`event_msg {"type":"task_started","turn_id":"new","turn_attribution":{"turn_trigger":"composer"}}`,
+		`token_usage_record {"thread_id":"child","turn_id":"new","response_id":"current","usage":{"input_tokens":3}}`,
+	)
+	if len(got) != 2 || got[0].ID != Hash("codex-prompt", "new") || got[0].Users != 1 || got[1].Input != 3 || got[1].Users != 0 {
+		t.Fatal(got)
+	}
+}
+
+func TestT3CodeOrigin(t *testing.T) {
+	const record = `token_usage_record {"turn_id":"first","response_id":"same","usage":{"input_tokens":11,"output_tokens":5}}`
+	direct, _ := codexSample(t, `session_meta {"id":"main","model_provider":"openai-api"}`, record)
+	t3, _ := codexSample(t, `session_meta {"id":"main","originator":"T3 Code","source":"vscode","model_provider":"openai-api"}`, record)
+	if len(direct) != 1 || len(t3) != 1 || t3[0].Caller != "T3 Code" || t3[0].Agent != "Codex" {
+		t.Fatal(t3)
+	}
+	t3[0].Caller = ""
+	if direct[0] != t3[0] {
+		t.Fatal("launch metadata changed metering")
+	}
+	home := t.TempDir()
+	root := filepath.Join(home, ".codex")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const id = "11111111-2222-3333-4444-555555555555"
+	db, err := sql.Open("sqlite", filepath.Join(root, "state_5.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec("CREATE TABLE threads(id TEXT,originator TEXT);INSERT INTO threads VALUES(?,'T3 Code')", id); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	src := Codex(home)[0]
+	if src.Resolver(id+".jsonl.zst") == "" || src.Resolver("rollout-"+id+"_rollover.jsonl.zst") == "" || src.Resolver("other.jsonl") != "" {
+		t.Fatal("only targeted journals should replay")
 	}
 }

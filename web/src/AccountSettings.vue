@@ -204,7 +204,7 @@ function setup(target: SettingsTarget) {
       ? row.rowKey === id
       : row.account.type === 'api' &&
         row.account.id === id &&
-        walletSetup(row.account, props.browser)?.source === target.source,
+        walletSetup(row.account, props.browser, props.sync)?.source === target.source,
   )
   if (id && !row) return
   if (row) {
@@ -244,6 +244,31 @@ const siteNames: Record<string, string> = {
   gemini: 'Gemini',
   bigmodel: '智谱',
 }
+// A former billing link can be rechecked against Play even when the CLI
+// quota has aged out. Keep this exception out of grouping and form prefills.
+function canRestoreGemini(a: AccountView, play?: string) {
+  const email = a.email?.trim().toLowerCase()
+  if (
+    !play ||
+    a.wallet?.source !== 'gemini' ||
+    !a.wallet.browserKey ||
+    a.wallet.emailState ||
+    !email ||
+    !/^[^*@\s]+@[^*@\s]+$/.test(email)
+  )
+    return false
+  const matches = props.quotas.filter((q) => q.source === 'agy' && q.email?.trim().toLowerCase() === email)
+  const q = matches[0]
+  return (
+    matches.length === 1 &&
+    q.id === play &&
+    identified(q) &&
+    q.stale &&
+    !q.inactive &&
+    !q.failed &&
+    !q.previous?.includes('email')
+  )
+}
 const rows = computed(() => {
   const cursor = props.sync?.sources.find((s) => s.source === 'cursor' && s.canAuthorize)
   const owners = props.sync?.sites ?? {}
@@ -252,7 +277,8 @@ const rows = computed(() => {
     const id = a.quota?.id || a.id
     const target = subscriptionTarget(a.quota, props.quotas, props.now)
     const owned = Object.keys(owners).find((key) => owners[key] === id)
-    const site = owned || (target && !target.blocked ? target.source : walletSetup(a, props.browser)?.source)
+    const site =
+      owned || (target && !target.blocked ? target.source : walletSetup(a, props.browser, props.sync)?.source)
     const state = site ? props.browser?.sources[site]?.state : undefined
     const managingLogin = !!state && ['running', 'confirm', 'clear_failed'].includes(state)
     // A site can have a single session. Never put its sign-out action on another account.
@@ -262,10 +288,10 @@ const rows = computed(() => {
     const reuseGoogle =
       site === 'gemini' &&
       !owned &&
-      (!state || ['skipped', 'expired', 'login_timeout'].includes(state)) &&
-      !!profile.quota?.id &&
-      owners.play === profile.quota.id &&
-      ['ok', 'skipped'].includes(props.browser?.sources.play?.state || '')
+      (!state || ['skipped', 'expired', 'login_timeout', 'paused'].includes(state)) &&
+      !!props.browser?.available &&
+      ['ok', 'skipped'].includes(props.browser.sources.play?.state || '') &&
+      ((!!profile.quota?.id && owners.play === profile.quota.id) || canRestoreGemini(a, owners.play))
     const grant = directCard(a, props.sync)
     const direct = grant?.connected || (!owned && !managingLogin && !a.wallet?.browserKey) ? grant : undefined
     const authorize =
@@ -290,6 +316,16 @@ const rows = computed(() => {
       alias,
       login,
       reuseGoogle,
+      geminiNotice:
+        site === 'gemini' &&
+        a.wallet?.browserKey &&
+        !owned &&
+        props.browser?.available &&
+        props.browser.enabled.includes(site)
+          ? owners.gemini
+            ? '当前登录已关联其他 Gemini API 账号。'
+            : '请先清理下方「未关联账号」中的 Gemini 登录。'
+          : '',
       direct,
       authorize,
       wait: Math.max(0, (ready || 0) - props.now),
@@ -578,6 +614,7 @@ watch(
                         :set-busy="setBusy"
                         :revision="preferences.revision"
                       />
+                      <small v-if="item.geminiNotice">{{ item.geminiNotice }}</small>
                       <small v-if="item.authorize && !item.message"
                         >如需自动刷新，可在系统提示中选「始终允许」{{
                           item.login ? '，或登录 Grok 一次' : ''

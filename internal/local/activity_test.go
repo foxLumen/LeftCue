@@ -217,7 +217,7 @@ func BenchmarkActiveSources(b *testing.B) {
 	now := time.Now()
 	if _, err := s.db.Exec(`WITH RECURSIVE seq(i) AS (
 		VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<200000
-	) INSERT INTO events SELECT 'sample',i,?-i,'Pi','Gemini API','model','demo','stable',
+	) INSERT INTO events(file,id,ts,agent,provider,model,dir,dir_id,input,cached,output,unsplit,session,effort,fast,users,replies) SELECT 'sample',i,?-i,'Pi','Gemini API','model','demo','stable',
 		30,10,4,0,'','',NULL,0,0 FROM seq`, now.Unix()); err != nil {
 		b.Fatal(err)
 	}

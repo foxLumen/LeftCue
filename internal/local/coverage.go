@@ -27,6 +27,17 @@ CREATE VIEW IF NOT EXISTS cursor_matches AS
 CREATE VIEW IF NOT EXISTS cursor_overlap AS SELECT csv_id FROM cursor_matches;
 CREATE INDEX IF NOT EXISTS native_api ON events(id)
  WHERE provider='Grok API' AND session<>'';
+-- A CLI receipt covers one completed, ephemeral execution.
+-- Match the original usage time, never the later time of ingestion. A
+-- prompt alone or an unrelated continuation cannot replace a receipt.
+CREATE INDEX IF NOT EXISTS exec_receipts ON events(session) WHERE invocation_start>0;
+CREATE INDEX IF NOT EXISTS pi_native_response ON events(pi_response_key) WHERE pi_response_key<>'';
+CREATE VIEW IF NOT EXISTS covered_exec_receipts AS
+ SELECT r.id FROM events r WHERE r.invocation_start>0 AND EXISTS (
+  SELECT 1 FROM events n WHERE n.agent=r.agent AND n.session=r.session
+   AND n.input+n.output+n.unsplit>0 AND n.input+n.output>0 AND n.invocation_start=0
+   AND n.ts BETWEEN r.invocation_start AND r.ts
+ );
 CREATE VIEW IF NOT EXISTS counted_events AS
  SELECT * FROM unique_events
  WHERE ` + countedPredicate + `
@@ -38,7 +49,9 @@ CREATE VIEW IF NOT EXISTS counted_events AS
  );
 `
 
-const countedPredicate = `(agent!='Cursor' OR id NOT IN (SELECT csv_id FROM cursor_overlap))
+const countedPredicate = `(invocation_start=0 OR id NOT IN (SELECT id FROM covered_exec_receipts))
+   AND (source_agent!='Pi CLI' OR id NOT IN (SELECT pi_response_key FROM events WHERE pi_response_key<>'' AND input+output>0))
+   AND (agent!='Cursor' OR id NOT IN (SELECT csv_id FROM cursor_overlap))
    AND (provider!='Grok API' OR id NOT IN (
      SELECT id FROM events WHERE provider='Grok API' AND session<>''
    ))`

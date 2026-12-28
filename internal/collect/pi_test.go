@@ -15,7 +15,7 @@ func parseJournal(t *testing.T, src Source, path string, reader io.Reader) []Eve
 		t.Fatal(err)
 	}
 	for _, e := range got {
-		if e.Agent != src.Agent || e.Session == "" || e.ID == "" || e.At <= 0 {
+		if e.Agent != ProductAgent(src.Agent) || e.Session == "" || e.ID == "" || e.At <= 0 {
 			t.Fatal("missing event metadata")
 		}
 	}

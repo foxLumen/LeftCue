@@ -147,7 +147,7 @@ async function update(action: 'connect' | 'disconnect' | 'bind' | 'reuse-google'
           (account.type !== 'api' || reuseGoogle) &&
           !pending &&
           (!connected || retry) &&
-          !item?.sharedGoogle &&
+          (!item?.sharedGoogle || (reuseGoogle && !connected)) &&
           item?.state !== 'clear_failed'
         "
         :disabled="disabled || retryAt > now"

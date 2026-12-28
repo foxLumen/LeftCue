@@ -3,16 +3,19 @@ package local
 import (
 	"mime"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	"leftcue/internal/collect"
 )
 
-// Page requests describe demand, never a URL, a client command or an identity.
+// Only manual refresh-all may also name an existing Google card. Never
+// accept a URL, client command, email or login discovery request here.
 // The browser gets the next wake-up delay, not a second copy of the policy.
 type demand struct {
 	page, section string
+	googleID      string
 	manual        bool
 	background    bool
 	active        map[string]bool
@@ -29,8 +32,11 @@ func (q *QuotaSync) checkAccounts(w http.ResponseWriter, r *http.Request) {
 	}
 	var d demand
 	var mode string
-	n := decodeStringFields(http.MaxBytesReader(w, r.Body, 1024), map[string]*string{"page": &d.page, "section": &d.section, "mode": &mode})
-	if n != 3 || (d.page != "accounts" && d.page != "usage") ||
+	n := decodeStringFields(http.MaxBytesReader(w, r.Body, 1024), map[string]*string{
+		"page": &d.page, "section": &d.section, "mode": &mode, "googleId": &d.googleID,
+	})
+	targeted := n == 4 && mode == "manual" && d.section == "both" && strings.HasPrefix(d.googleID, "agy-") && detectedID.MatchString(d.googleID)
+	if (n != 3 && !targeted) || (d.page != "accounts" && d.page != "usage") ||
 		(d.section != "both" && d.section != "subscription" && d.section != "api") ||
 		(mode != "auto" && !(mode == "manual" && d.page == "accounts")) {
 		http.Error(w, "请检查页面和分区", http.StatusBadRequest)
@@ -178,16 +184,36 @@ func (d demand) clientDue(p Poll, rows []collect.Quota, now int64, out *wake) bo
 }
 
 func (q *QuotaSync) schedule(d demand) wake {
-	out := wake{Next: 900}
-	if q == nil || q.ctx.Err() != nil || q.store.Status().CacheOnly {
-		return out
+	if q == nil {
+		return wake{Next: 900}
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.ctx.Err() != nil {
+	return q.scheduleLocked(d)
+}
+
+func (q *QuotaSync) scheduleLocked(d demand) wake {
+	out := wake{Next: 900}
+	if q.ctx.Err() != nil || q.store.Status().CacheOnly {
 		return out
 	}
-	if q.batch != nil {
+	// A concurrent card may still be restoring the identity required by
+	// the shared Gemini wallet, or a fresh callback may be waiting to commit.
+	waitForGoogle := d.googleID != "" && (q.targets[d.googleID] == "agy" || q.pendingGoogle != nil)
+	if q.batch != nil || q.pendingAll != nil || waitForGoogle {
+		// A page can POST just as a background batch starts. A later auto
+		// check cannot replay manual intent (notably the 24-hour wallet gate).
+		if d.manual && d.section == "both" {
+			if q.pendingAll == nil {
+				q.pendingAll = &d
+			} else if d.googleID != "" && d.googleID != q.pendingAll.googleID {
+				// A stale tab cannot displace a pending, current login.
+				rows, err := q.store.quotasAt(q.ctx, q.now().Unix())
+				if err == nil && googleCardIndex(rows, d.googleID) >= 0 {
+					q.pendingAll.googleID = d.googleID
+				}
+			}
+		}
 		return wake{Running: true, Next: 5}
 	}
 	now := q.now().Unix()
@@ -245,6 +271,12 @@ func (q *QuotaSync) schedule(d demand) wake {
 		busy[p.Source] = true
 	}
 	wallets := q.direct.due(d, now, &out)
+	if d.googleID != "" && !busy["agy"] && q.startGoogleCardLocked(d.googleID, rows, now) {
+		// The targeted read checks Play after committing this login. Gemini
+		// can use its own verified binding in parallel with the CLI.
+		busy["agy"] = true
+		out.Running, out.Next = true, 5
+	}
 	// Only a site's own client can change the identity we need to check.
 	out = q.scheduleWeb(d, rows, out, func(key string) bool { return !busy[key] }, nil)
 	if len(due) == 0 && len(wallets) == 0 {
@@ -260,6 +292,50 @@ func (q *QuotaSync) schedule(d demand) wake {
 	// The newly discovered reset may be sooner than the old plan.
 	// Recompute locally once the asynchronous reader has had time to finish.
 	return wake{Running: true, Next: min(out.Next, 5)}
+}
+
+func googleCardIndex(rows []collect.Quota, id string) int {
+	return slices.IndexFunc(rows, func(a collect.Quota) bool {
+		return a.ID == id && a.Source == "agy" && a.Provider == "Google" && !a.Inactive &&
+			!a.Unidentified && a.Email != "" && collect.ValidEmail(a.Email)
+	})
+}
+
+// As with a single-card refresh, never discover a login or run against an
+// ambiguous ID. Pending callbacks and failed reads retain their own clocks.
+func (q *QuotaSync) startGoogleCardLocked(id string, rows []collect.Quota, now int64) bool {
+	i := slices.IndexFunc(q.status.Sources, func(p Poll) bool { return p.Source == "agy" && p.ManualOnly && p.due(now, true) })
+	if i < 0 {
+		return false
+	}
+	j := googleCardIndex(rows, id)
+	if j < 0 || usableGoogleCallback(rows[j], now) {
+		return false
+	}
+	prefs, err := q.store.preferences(q.ctx)
+	if err != nil || slices.ContainsFunc(prefs.Accounts, func(a Account) bool { return a.ID == id }) {
+		return false
+	}
+	target := rows[j]
+	var retry string
+	if target.Failed {
+		// The initial website pass cannot verify this shared wallet yet.
+		// Pin the original billing identity for a single check after recovery.
+		link := q.browser.status().links["gemini"]
+		if link.viaPlay != "" {
+			retry = link.identity
+		}
+	}
+	q.beginTargetLocked(id, target.Source)
+	go func() {
+		defer q.wg.Done()
+		defer q.finishTarget(id)
+		q.readClient(i, &target, false, loginPair{})
+		if retry != "" {
+			q.browser.refreshBound("gemini", retry, 300)
+		}
+	}()
+	return true
 }
 
 // Subscription sites are considered after the corresponding client commits.
